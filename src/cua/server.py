@@ -339,7 +339,9 @@ class Runtime:
         result: Any = None
         try:
             with self.control.call_scope(scope or CallScope()), self.held.busy():
-                if self.handback:  # after a prompt: the app the agent worked in comes back
+                # After a prompt: the app the agent worked in comes back, unless the user
+                # stopped the agent with the hotkey (then nothing on screen may change).
+                if self.handback and self.control.state != "stopped":
                     self.handback.restore()
                 if action:
                     if self.observer:

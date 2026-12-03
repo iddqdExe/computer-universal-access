@@ -879,6 +879,17 @@ async def test_the_next_call_returns_the_app_a_prompt_took_the_front_from(fake, 
     assert not r.is_error and ("activate_app", 77) in fake.calls
 
 
+async def test_no_app_is_brought_back_while_the_user_has_stopped_the_agent(fake, tmp_path):
+    server, rt = build_server(fake, handback_settings(tmp_path))
+    (tmp_path / "hb").mkdir()
+    (tmp_path / "hb" / "s1.json").write_text(json.dumps({"host_pid": 1000, "restore_pid": 77}))
+    fake.front = 1000
+    rt.control.stop("hotkey")
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {"display": 1})
+    assert ("activate_app", 77) not in fake.calls
+
+
 async def test_a_view_only_server_never_marks(fake, tmp_path):
     server, _ = build_server(fake, handback_settings(tmp_path), observer=True)
     async with Client(server) as c:
