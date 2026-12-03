@@ -1,4 +1,4 @@
-"""Screenshot scaling, multi-display composite, zoom crops and encoding."""
+"""Screenshot scaling, multi-display and frame composites, and encoding."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import io
 
 from PIL import Image, ImageChops
 
-from .geometry import Display, ImageSpace, fit_size
+from .geometry import Display, ImageSpace
 
 STILL_THUMB_WIDTH = 216  # compare ~16 px blocks of a Retina laptop screen
 STILL_LEVEL = 8  # grey-level change that marks a block as changed
@@ -41,24 +41,6 @@ def composite(shots: list[tuple[Display, Image.Image]], space: ImageSpace) -> Im
         size = (max(1, round(x1) - left), max(1, round(y1) - top))
         canvas.paste(downscale(img, size), (left, top))
     return canvas
-
-
-def crop_for_zoom(
-    full: Image.Image, space: ImageSpace, x: int, y: int, width: int, height: int
-) -> Image.Image:
-    """Crop a screenshot-space rectangle from the full-resolution capture."""
-    fx = full.width / space.image_width
-    fy = full.height / space.image_height
-    box = (
-        max(0, round(x * fx)),
-        max(0, round(y * fy)),
-        min(full.width, round((x + width) * fx)),
-        min(full.height, round((y + height) * fy)),
-    )
-    if box[2] <= box[0] or box[3] <= box[1]:
-        raise ValueError("Zoom rectangle is empty or outside the screenshot.")
-    region = full.crop(box)
-    return downscale(region, fit_size(*region.size))
 
 
 def encode_jpeg(img: Image.Image, quality: int = 85) -> bytes:

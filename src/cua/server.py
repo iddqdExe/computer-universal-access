@@ -24,15 +24,16 @@ from .core.geometry import (
     Display,
     ImageSpace,
     Rect,
+    home_display,
     layout_fingerprint,
     resolve_point,
     space_for_all,
     space_for_display,
+    space_for_frame,
 )
 from .core.held import HeldRegistry
 from .core.imaging import (
     composite,
-    crop_for_zoom,
     downscale,
     encode_jpeg,
     encode_png,
@@ -43,6 +44,8 @@ from .core.sequence import MAX_SEQUENCE_MS, parse_steps
 from .core.sequence import run_sequence as execute_sequence
 
 Target = int | Literal["all"]
+SpaceKey = int | Literal["all", "frame"]  # "frame": the last window or region screenshot
+Detail = Literal["normal", "high"]
 Ms = Annotated[int, Field(ge=0, le=MAX_SEQUENCE_MS)]  # one call may take a minute at most
 Button = Literal["left", "right", "middle"]
 Direction = Literal["up", "down", "left", "right"]
@@ -58,10 +61,15 @@ INSTRUCTIONS = """\
 Controls this computer like a person: sees every display, moves the mouse, types, scrolls,
 performs trackpad gestures and reads accessibility trees.
 Coordinates: x/y are pixels of the screenshot you refer to. Take a screenshot of a display
-first; actions default to the display of your last screenshot. display="all" is an overview
-of every monitor in one image; its coordinates work too, but per-display screenshots are
-sharper. Use zoom to read small text; zoom images are for viewing only.
-Action tools return a fresh screenshot unless screenshot=false.
+first; actions default to your last screenshot. display="all" is an overview of every monitor
+in one image; its coordinates work too, but per-display screenshots are sharper.
+screenshot can also show one window (window: an id from list_windows or an app name) or a
+region [x, y, width, height] in pixels of a display (or "all") screenshot,
+never of a window or region image; detail="high" gives full sharpness for small text.
+After a window or region screenshot, actions without display take that image's pixels; for
+coordinates from a display screenshot, ui_tree, list_windows or cursor_position, pass display=N.
+Action tools return a fresh screenshot of the whole display unless screenshot=false, so the
+next actions take display pixels again.
 Menus: while a menu is open, hovering another menu title switches to it,
 and clicking the title of the open menu closes it.
 Nothing can be clicked under a camera notch in the menu bar (list_displays shows where).
@@ -93,6 +101,11 @@ def _containing(displays: list[Display], gx: float, gy: float) -> Display | None
     return next((d for d in displays if d.bounds.contains(gx, gy)), None)
 
 
+def _overlaps(a: Rect, b: Rect) -> bool:
+    o = a.intersection(b)
+    return o.width > 0 and o.height > 0
+
+
 @dataclass
 class Runtime:
     backend: Backend
@@ -102,8 +115,10 @@ class Runtime:
     actions: Actions
     log: ActionLog
     observer: bool
-    last_space: dict[Target, ImageSpace] = field(default_factory=dict)
-    last_target: Target | None = None
+    last_space: dict[SpaceKey, ImageSpace] = field(default_factory=dict)
+    last_target: SpaceKey | None = None
+    frame_home: int | None = None  # display of the last window or region screenshot
+    frame_base: Target | None = None  # screenshot a region of it was taken in (window: home)
     elements: dict[str, UIElement] = field(default_factory=dict)
     action_lock: threading.Lock = field(default_factory=threading.Lock)
 
@@ -115,7 +130,19 @@ class Runtime:
                 return d
         raise ToolError(f"No display {index}; available: 1..{len(displays)}.")
 
-    def space(self, display: Target | None) -> tuple[ImageSpace, list[Display]]:
+    def default_target(self) -> Target:
+        """What a screenshot without display shows: the display of the last screenshot."""
+        if self.last_target == "frame":
+            return self.frame_home or 1
+        return self.last_target if self.last_target is not None else 1
+
+    def overlay_display(self) -> int | None:
+        """Display to mark while acting without a point: the one of the last screenshot."""
+        if self.last_target == "frame":
+            return self.frame_home
+        return self.last_target if isinstance(self.last_target, int) else None
+
+    def space(self, display: SpaceKey | None) -> tuple[ImageSpace, list[Display]]:
         ds = self.backend.displays()
         fp = layout_fingerprint(ds)
         target = display if display is not None else (self.last_target or 1)
@@ -128,7 +155,9 @@ class Runtime:
             return space_for_all(ds, fp), ds
         return space_for_display(self._display(ds, target), fp), ds
 
-    def point(self, x: float, y: float, display: Target | None) -> tuple[float, float, Target, int]:
+    def point(
+        self, x: float, y: float, display: SpaceKey | None
+    ) -> tuple[float, float, SpaceKey, int]:
         """Global point, the space target used, and the display index it lands on."""
         space, ds = self.space(display)
         gx, gy = resolve_point(space, x, y, ds)
@@ -176,7 +205,7 @@ class Runtime:
     ) -> list[Any]:
         ds = self.backend.displays()
         fp = layout_fingerprint(ds)
-        target: Target = display if display is not None else (self.last_target or 1)
+        target: Target = display if display is not None else self.default_target()
         wanted = ds if target == "all" else [self._display(ds, target)]
         if frames is None or [d for d, _ in frames] != wanted:
             frames = self.frames(target)
@@ -191,22 +220,47 @@ class Runtime:
             label = f'display {d.index} "{d.name}"'
         self.last_space[target] = space
         self.last_target = target
-        gx, gy = self.backend.cursor()
-        if space.region.contains(gx, gy):
-            cx, cy = space.from_global(gx, gy)
-            cursor = f"cursor at ({round(cx)}, {round(cy)})"
-        else:
-            cursor = "cursor off this display"
-        text = f"{label}, image {space.image_width}x{space.image_height}, {cursor}"
+        text = f"{label}, image {space.image_width}x{space.image_height}, {self._cursor(space)}"
         return [text, Image(data=encode_jpeg(img), format="jpeg")]
 
-    def done(self, message: str, target: Target | None, screenshot: bool) -> Any:
+    def shot_frame(
+        self, region: Rect, detail: Detail, label: Callable[[int], str], note: str = "",
+        base: Target | None = None,
+    ) -> list[Any]:
+        """Screenshot a window or region (global points); label gets its display index.
+        base: the screenshot the region was given in (None for a window)."""
+        ds = self.backend.displays()
+        fp = layout_fingerprint(ds)
+        space = space_for_frame(region, ds, fp, detail)
+        home = home_display(space.region, ds).index
+        touched = [d for d in ds if _overlaps(space.region, d.bounds)]
+        img = composite([(d, self.backend.capture(d)) for d in touched], space)
+        self.last_space["frame"] = space
+        self.last_target = "frame"
+        self.frame_home = home
+        self.frame_base = home if base is None else base
+        text = (f"{label(home)}, image {space.image_width}x{space.image_height}, "
+                f"{self._cursor(space)}{note}; actions without display use this image's pixels")
+        if detail == "high":  # sharp text matters more than size here
+            return [text, Image(data=encode_png(img), format="png")]
+        return [text, Image(data=encode_jpeg(img), format="jpeg")]
+
+    def _cursor(self, space: ImageSpace) -> str:
+        gx, gy = self.backend.cursor()
+        if not space.region.contains(gx, gy):
+            return "cursor off this image"
+        cx, cy = space.from_global(gx, gy)
+        return f"cursor at ({round(cx)}, {round(cy)})"
+
+    def done(self, message: str, target: SpaceKey | None, screenshot: bool) -> Any:
         if not screenshot:
             return message
         time.sleep(self.settings.settle_ms / 1000)
+        if target == "frame":  # after an action the screenshot shows the whole display
+            target = self.frame_home or 1
         if isinstance(target, int) and target > len(self.backend.displays()):
             target = 1
-        resolved: Target = target if target is not None else (self.last_target or 1)
+        resolved: Target = target if target is not None else self.default_target()
         try:
             return [message, *self.shot(resolved, self.settled_frames(resolved))]
         except BackendError as exc:  # the action itself already happened: never report it failed
@@ -318,19 +372,56 @@ def build_server(
         return "\n".join(lines)
 
     @tool(action=False)
-    def screenshot(display: Target | None = None) -> list[Any]:
-        """Screenshot one display (default: the last one used, else 1) or "all" displays."""
+    def screenshot(
+        display: Target | None = None, window: str | int | None = None,
+        region: list[float] | None = None, detail: Detail = "normal",
+    ) -> list[Any]:
+        """Screenshot a display (default: the one of your last screenshot, else 1), "all"
+        displays, one window (an id from list_windows or an app name) or a region
+        [x, y, width, height] in pixels of a display screenshot. detail="high" shows a window
+        or region at full sharpness. You can click in the pixels of any of these."""
+        if window is not None:
+            if display is not None or region is not None:
+                raise ToolError("Pass window alone, without display or region.")
+            return window_shot(str(window), detail)
+        if region is not None:
+            return region_shot(display, region, detail)
         return rt.shot(display)
 
-    @tool(action=False)
-    def zoom(display: int, x: int, y: int, width: int, height: int) -> list[Any]:
-        """Show a region of a display's last screenshot at full resolution (view only)."""
-        space, ds = rt.space(display)
-        full = backend.capture(rt._display(ds, display))
-        img = crop_for_zoom(full, space, x, y, width, height)
-        text = (f"zoom of display {display} region ({x},{y},{width},{height}), image "
-                f"{img.width}x{img.height}; act using the display screenshot coordinates")
-        return [text, Image(data=encode_png(img), format="png")]
+    def window_shot(window: str, detail: Detail) -> list[Any]:
+        windows = backend.list_windows()  # front to back
+        i = next((i for i, w in enumerate(windows) if w.id == window), None)
+        if i is None:
+            name = window.casefold()
+            i = next((i for i, w in enumerate(windows) if w.app.casefold() == name), None)
+        if i is None:
+            raise ToolError(f'No window "{window}"; call list_windows for ids and app names.')
+        w = windows[i]
+        covers = [f'{o.app} "{o.title}"' for o in windows[:i]
+                  if _overlaps(o.bounds, w.bounds)]
+        note = f"; partly covered by {', '.join(covers)}" if covers else ""
+        return rt.shot_frame(w.bounds, detail,
+                             lambda home: f'window "{w.title}" of {w.app} on display {home}', note)
+
+    def region_shot(display: Target | None, region: list[float], detail: Detail) -> list[Any]:
+        if len(region) != 4 or region[2] <= 0 or region[3] <= 0:
+            raise ToolError("region must be [x, y, width, height] with a positive width and "
+                            "height.")
+        if display is None:  # the base the last region came from, else the last display
+            display = rt.frame_base if rt.last_target == "frame" else rt.default_target()
+        base, _ = rt.space(display)
+        x, y, w, h = region
+        if x < 0 or y < 0 or x + w > base.image_width or y + h > base.image_height:
+            raise ToolError(f"region is outside the screenshot; it must fit in "
+                            f"{base.image_width}x{base.image_height}.")
+        gx0, gy0 = base.to_global(x, y)
+        gx1, gy1 = base.to_global(x + w, y + h)
+        label = f"region ({round(x)},{round(y)},{round(w)},{round(h)}) of "
+        return rt.shot_frame(
+            Rect(gx0, gy0, gx1 - gx0, gy1 - gy0), detail,
+            lambda home: label + (f"all displays on display {home}" if base.target == "all"
+                                  else f"display {base.target}"),
+            base=base.target if base.target != "frame" else None)
 
     @tool(action=False)
     def cursor_position() -> str:
@@ -417,7 +508,7 @@ def build_server(
         mods = parse_combo("+".join(modifiers)).modifiers if modifiers else ()
         if x is None or y is None:
             gx, gy, on = rt.cursor_point()
-            target: Target | None = rt.last_target
+            target: SpaceKey | None = rt.last_target
         else:
             gx, gy, target, on = rt.point(x, y, display)
         with control.acting(on):
@@ -481,7 +572,7 @@ def build_server(
     ) -> Any:
         """Type text. unicode works with any layout; keys presses US-layout keys (games)."""
         _within_a_minute(len(text) * interval_ms)
-        with control.acting(rt.last_target if isinstance(rt.last_target, int) else None):
+        with control.acting(rt.overlay_display()):
             act.type_text(text, mode, interval_ms)
         return rt.done(f"Typed {len(text)} characters.", None, screenshot)
 
@@ -492,7 +583,7 @@ def build_server(
     ) -> Any:
         """Press a key combo like "cmd+shift+4", "ctrl+c", "enter", "f5"."""
         _within_a_minute(repeat * hold_ms)
-        with control.acting(rt.last_target if isinstance(rt.last_target, int) else None):
+        with control.acting(rt.overlay_display()):
             act.press_combo(parse_combo(combo), repeat, hold_ms)
         return rt.done(f"Pressed {combo}.", None, screenshot)
 
@@ -536,7 +627,7 @@ def build_server(
             raise ToolError("swipe needs direction.")
         if x is None or y is None:
             gx, gy, on = rt.cursor_point()
-            target: Target | None = rt.last_target
+            target: SpaceKey | None = rt.last_target
         else:
             gx, gy, target, on = rt.point(x, y, display)
         with control.acting(on):
@@ -552,7 +643,7 @@ def build_server(
         {"action":"wait","ms":100},{"action":"click","x":10,"y":20}]."""
         parsed = parse_steps(steps)
         points: dict[int, tuple[float, float]] = {}
-        overlay: int | None = rt.last_target if isinstance(rt.last_target, int) else None
+        overlay: int | None = rt.overlay_display()
         for i, s in enumerate(parsed):
             if hasattr(s, "x"):
                 gx, gy, _, on = rt.point(s.x, s.y, s.display)
