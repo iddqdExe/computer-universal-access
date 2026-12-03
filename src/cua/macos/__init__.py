@@ -6,10 +6,11 @@ from typing import Any
 
 from PIL import Image
 
-from ..core.backend import Unsupported
+from ..core.backend import GestureKind, GesturePhase, Unsupported
 from ..core.geometry import Display
 from . import capture as _capture
 from . import displays as _displays
+from . import gestures as _gestures
 from . import permissions as _permissions
 from .input import Input
 
@@ -34,6 +35,26 @@ class MacBackend:
 
     def cursor(self) -> tuple[float, float]:
         return self._input.cursor()
+
+    def gesture(
+        self,
+        kind: GestureKind,
+        gx: float,
+        gy: float,
+        phase: GesturePhase,
+        value: float,
+        fingers: int = 2,
+        direction: str | None = None,
+    ) -> None:
+        event = _gestures.gesture_event(kind, gx, gy, phase, value, direction)
+        if event is None:
+            return
+        if self._input.cursor() != (gx, gy):
+            self._input.mouse_move(gx, gy)  # gestures go to the view under the pointer
+        self._input.post(event)
+
+    def system_gesture_combo(self, name: str) -> str | None:
+        return _gestures.SYSTEM_GESTURES.get(name)
 
     def permissions(self) -> dict[str, bool]:
         return _permissions.permissions()

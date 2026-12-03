@@ -39,12 +39,12 @@ class Input:
             flags |= MODIFIER_FLAGS[m]
         return flags
 
-    def _post(self, event: object) -> None:
+    def post(self, event: object) -> None:
         Quartz.CGEventPost(Quartz.kCGHIDEventTap, event)
 
     def _post_at(self, event: object, gx: float, gy: float) -> None:
         self._posted, self._posted_at = (gx, gy), time.monotonic()
-        self._post(event)
+        self.post(event)
 
     def cursor(self) -> tuple[float, float]:
         if self._posted is not None and time.monotonic() - self._posted_at < _POSITION_SETTLE_S:
@@ -94,7 +94,7 @@ class Input:
                 (self._mods.add if down else self._mods.discard)(name)
             ev = Quartz.CGEventCreateKeyboardEvent(self._source, code, down)
             Quartz.CGEventSetFlags(ev, self._flags() | KEY_FLAGS.get(name, 0))
-            self._post(ev)
+            self.post(ev)
 
     def type_unicode(self, text: str) -> None:
         for chunk in _utf16_chunks(text, _UNICODE_CHUNK):
@@ -103,7 +103,7 @@ class Input:
                 ev = Quartz.CGEventCreateKeyboardEvent(self._source, 0, down)
                 Quartz.CGEventSetFlags(ev, 0)
                 Quartz.CGEventKeyboardSetUnicodeString(ev, units, chunk)
-                self._post(ev)
+                self.post(ev)
             time.sleep(0.005)
 
     # --- scroll -------------------------------------------------------------------
@@ -130,7 +130,7 @@ class Input:
                 Quartz.CGEventSetIntegerValueField(
                     ev, Quartz.kCGScrollWheelEventMomentumPhase, _MOMENTUM_PHASE[phase]
                 )
-        self._post(ev)
+        self.post(ev)
 
 
 def _utf16_chunks(text: str, limit: int) -> list[str]:
