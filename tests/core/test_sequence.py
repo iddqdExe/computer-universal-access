@@ -5,7 +5,7 @@ import pytest
 
 from cua.core.control import Control, Stopped
 from cua.core.held import HeldRegistry
-from cua.core.sequence import estimate_ms, parse_steps, precise_sleep_until, run_sequence
+from cua.core.sequence import estimate_ms, parse_steps, run_sequence
 
 
 def test_parse_valid_steps():
@@ -86,10 +86,11 @@ def test_error_mid_sequence_releases():
 
 
 def test_precise_sleep_accuracy():
+    control = Control(HeldRegistry())
     errs = []
     for _ in range(20):
         d = time.perf_counter() + 0.010
-        precise_sleep_until(d)
+        control.sleep_until(d)
         errs.append(time.perf_counter() - d)
     assert statistics.median(errs) < 0.003 and min(errs) >= 0
 

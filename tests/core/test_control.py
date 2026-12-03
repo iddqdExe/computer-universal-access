@@ -1,6 +1,9 @@
+import threading
+import time
+
 import pytest
 
-from cua.core.control import Control, InstanceLock, Stopped
+from cua.core.control import CallScope, Control, InstanceLock, Interrupted, Stopped
 from cua.core.held import HeldRegistry
 
 
@@ -44,3 +47,60 @@ def test_instance_lock(tmp_path):
     a.release()
     assert b.acquire()
     b.release()
+
+
+def _sleep_in_call(c, scope, seconds, outcome):
+    def run():
+        try:
+            with c.call_scope(scope):
+                c.sleep(seconds)
+            outcome.append("slept")
+        except Exception as exc:  # noqa: BLE001 - the test inspects what was raised
+            outcome.append(exc)
+
+    t = threading.Thread(target=run)
+    t.start()
+    return t
+
+
+def test_cancelling_a_call_wakes_its_sleep_releases_input_and_interrupts_it():
+    r = HeldRegistry()
+    c = Control(r)
+    r.press("key", "w", lambda: None)
+    scope, outcome = CallScope(), []
+    t = _sleep_in_call(c, scope, 5.0, outcome)
+    time.sleep(0.1)
+    start = time.monotonic()
+    c.cancel(scope)
+    t.join(2)
+    assert time.monotonic() - start < 0.5
+    assert isinstance(outcome[0], Interrupted)
+    assert r.held() == [] and c.state == "idle"  # the next call needs no resume
+
+
+def test_cancelling_one_call_leaves_another_alone():
+    c = Control(HeldRegistry())
+    mine, other = CallScope(), CallScope()
+    c.cancel(other)
+    with c.call_scope(mine):
+        c.check()
+        c.sleep(0.01)
+
+
+def test_the_stop_hotkey_wakes_a_sleeping_call():
+    c = Control(HeldRegistry())
+    outcome = []
+    t = _sleep_in_call(c, CallScope(), 5.0, outcome)
+    time.sleep(0.1)
+    start = time.monotonic()
+    c.stop("hotkey")
+    t.join(2)
+    assert time.monotonic() - start < 0.5
+    assert isinstance(outcome[0], Stopped)
+
+
+def test_sleep_until_waits_for_the_deadline():
+    c = Control(HeldRegistry())
+    deadline = time.perf_counter() + 0.05
+    c.sleep_until(deadline)
+    assert time.perf_counter() >= deadline

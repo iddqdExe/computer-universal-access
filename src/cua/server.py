@@ -18,7 +18,7 @@ from .config import Settings
 from .core.actionlog import ActionLog
 from .core.actions import Actions
 from .core.backend import Backend, BackendError, UIElement, Unsupported
-from .core.control import Control, Stopped
+from .core.control import CallScope, Control, Interrupted, Stopped
 from .core.geometry import (
     CoordinateError,
     Display,
@@ -39,7 +39,7 @@ from .core.imaging import (
     screen_still,
 )
 from .core.keys import KeyNameError, parse_combo
-from .core.sequence import MAX_SEQUENCE_MS, parse_steps, precise_sleep_until
+from .core.sequence import MAX_SEQUENCE_MS, parse_steps
 from .core.sequence import run_sequence as execute_sequence
 
 Target = int | Literal["all"]
@@ -214,11 +214,14 @@ class Runtime:
 
     # --- tool call plumbing ---------------------------------------------------
 
-    def call(self, name: str, fn: Callable[..., Any], kwargs: dict, action: bool) -> Any:
+    def call(
+        self, name: str, fn: Callable[..., Any], kwargs: dict, action: bool,
+        scope: CallScope | None = None,
+    ) -> Any:
         self.held.touch()
         result: Any = None
         try:
-            with self.held.busy():
+            with self.control.call_scope(scope or CallScope()), self.held.busy():
                 if action:
                     if self.observer:
                         raise ToolError(OBSERVER_MESSAGE)
@@ -230,7 +233,8 @@ class Runtime:
         except ToolError as exc:
             result = f"ERROR: {exc}"
             raise
-        except (Stopped, BackendError, CoordinateError, KeyNameError, ValueError) as exc:
+        except (Stopped, Interrupted, BackendError, CoordinateError, KeyNameError,
+                ValueError) as exc:
             result = f"ERROR: {exc}"
             raise ToolError(str(exc)) from exc
         finally:
@@ -261,9 +265,16 @@ def build_server(
         def register(fn: Callable[..., Any]) -> Callable[..., Any]:
             @functools.wraps(fn)
             async def wrapper(**kwargs: Any) -> Any:
-                return await anyio.to_thread.run_sync(
-                    functools.partial(rt.call, fn.__name__, fn, kwargs, action)
-                )
+                scope = CallScope()
+                try:
+                    return await anyio.to_thread.run_sync(
+                        functools.partial(rt.call, fn.__name__, fn, kwargs, action, scope),
+                        abandon_on_cancel=True,
+                    )
+                except anyio.get_cancelled_exc_class():
+                    # The client cancelled the call or closed stdin: stop the worker now.
+                    control.cancel(scope)
+                    raise
 
             server.tool(description=fn.__doc__, structured_output=False)(wrapper)
             return fn
@@ -373,7 +384,7 @@ def build_server(
         """Wait up to 60000 ms (for something to load), then optionally screenshot."""
         if not 0 <= ms <= 60_000:
             raise ToolError("ms must be in 0..60000.")
-        precise_sleep_until(time.perf_counter() + ms / 1000)
+        control.sleep_until(time.perf_counter() + ms / 1000)
         return rt.done(f"Waited {ms} ms.", None, screenshot)
 
     @tool(action=False)
@@ -578,7 +589,7 @@ def build_server(
             return None
 
         with control.acting(overlay):
-            shots = execute_sequence(parsed, perform, control, precise_sleep_until,
+            shots = execute_sequence(parsed, perform, control, control.sleep_until,
                                      time.perf_counter)
         flat = [item for shot in shots for item in shot]
         summary = f"Sequence done ({len(parsed)} steps)."

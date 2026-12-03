@@ -6,7 +6,6 @@ control is checked between steps, so a stop or failure never leaves input stuck.
 
 from __future__ import annotations
 
-import time
 from collections.abc import Callable
 from typing import Literal
 
@@ -33,12 +32,12 @@ class Actions:
         backend: Backend,
         held: HeldRegistry,
         control: Control,
-        sleep: Callable[[float], None] = time.sleep,
+        sleep: Callable[[float], None] | None = None,
     ) -> None:
         self.backend = backend
         self.held = held
         self.control = control
-        self.sleep = sleep
+        self.sleep = sleep or control.sleep  # wakes at once on stop or cancel
         self._buttons_down: set[MouseButton] = set()
 
     # --- mouse -----------------------------------------------------------------

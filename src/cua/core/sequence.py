@@ -5,7 +5,6 @@ Wait deadlines are absolute from the start, so slow steps never accumulate drift
 
 from __future__ import annotations
 
-import time
 from collections.abc import Callable
 from typing import Annotated, Any, Literal
 
@@ -130,14 +129,6 @@ def parse_steps(raw: list[dict]) -> list[Any]:
             f"Sequence would take {total} ms; the limit is {MAX_SEQUENCE_MS} ms."
         )
     return steps
-
-
-def precise_sleep_until(deadline: float, clock: Callable[[], float] = time.perf_counter) -> None:
-    remaining = deadline - clock()
-    if remaining > 0.002:
-        time.sleep(remaining - 0.002)
-    while clock() < deadline:
-        pass
 
 
 def run_sequence(

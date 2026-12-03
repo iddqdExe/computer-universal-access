@@ -4,6 +4,7 @@ import queue
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 SCRIPT = Path(sys.executable).parent / "cua-mcp"
@@ -95,3 +96,63 @@ def test_second_instance_is_observer(tmp_path):
         for p in procs:
             p.stdin.close()
             p.wait(timeout=5)
+
+
+def _start_fake_server(tmp_path):
+    trace = tmp_path / "trace"
+    env = {**os.environ, "CUA_BACKEND": "fake", "CUA_FAKE_TRACE": str(trace),
+           "CUA_LOG_DIR": str(tmp_path), "CUA_SETTLE_MS": "0", "TMPDIR": str(tmp_path)}
+    p = subprocess.Popen([str(SCRIPT)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, env=env)
+    q = reader(p)
+    _initialize(p, q)
+    return p, q, trace
+
+
+def _call(p, request_id, name, arguments):
+    send(p, {"jsonrpc": "2.0", "id": request_id, "method": "tools/call",
+             "params": {"name": name, "arguments": arguments}})
+
+
+HOLD_W_THEN_ENTER = [{"action": "key_down", "combo": "w"}, {"action": "wait", "ms": 3000},
+                     {"action": "key", "combo": "enter"}]
+
+
+def test_closing_stdin_mid_call_releases_input_and_exits_at_once(tmp_path):
+    p, q, trace = _start_fake_server(tmp_path)
+    try:
+        _call(p, 2, "run_sequence", {"steps": HOLD_W_THEN_ENTER, "screenshot": False})
+        time.sleep(0.5)
+        start = time.monotonic()
+        p.stdin.close()
+        assert p.wait(timeout=5) == 0
+        assert time.monotonic() - start < 1.5
+    finally:
+        if p.poll() is None:
+            p.kill()
+    lines = trace.read_text().splitlines()
+    assert "key w False" in lines and "key enter True" not in lines
+
+
+def test_a_cancelled_call_stops_at_once_and_the_next_call_works(tmp_path):
+    p, q, trace = _start_fake_server(tmp_path)
+    try:
+        _call(p, 2, "run_sequence", {"steps": HOLD_W_THEN_ENTER, "screenshot": False})
+        time.sleep(0.5)
+        send(p, {"jsonrpc": "2.0", "method": "notifications/cancelled",
+                 "params": {"requestId": 2, "reason": "user interrupted"}})
+        time.sleep(0.5)
+        assert "key w False" in trace.read_text().splitlines()
+        time.sleep(3.0)  # past the sequence's own wait
+        assert "key enter True" not in trace.read_text().splitlines()
+        _call(p, 3, "key", {"combo": "a", "screenshot": False})
+        replies = {}
+        while 3 not in replies:  # the cancelled call may or may not get a reply first
+            reply = json.loads(read_responses(q, count=1, timeout=5)[0])
+            replies[reply.get("id")] = reply
+        assert not replies[3]["result"].get("isError"), replies[3]
+        p.stdin.close()
+        p.wait(timeout=5)
+    finally:
+        if p.poll() is None:
+            p.kill()
