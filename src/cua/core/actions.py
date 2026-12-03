@@ -133,24 +133,29 @@ class Actions:
             self._key_up(m)
 
     def press_combo(self, combo: Combo, repeat: int = 1, hold_ms: int = 0) -> None:
+        if hold_ms < 0 or repeat < 1:
+            raise ValueError("hold_ms must be 0 or more and repeat 1 or more.")
         for _ in range(repeat):
             self.control.check()
-            self._press_modifiers(combo.modifiers)
+            self.key_down(combo)
             try:
-                if combo.key is not None:
-                    self._key_down(combo.key)
-                    if hold_ms:
-                        self.sleep(hold_ms / 1000)
-                    self._key_up(combo.key)
-                elif hold_ms:
+                if hold_ms:
                     self.sleep(hold_ms / 1000)
             finally:
-                self._release_modifiers(combo.modifiers)
+                self.key_up(combo)
 
     def key_down(self, combo: Combo) -> None:
-        self._press_modifiers(combo.modifiers)
-        if combo.key is not None:
-            self._key_down(combo.key)
+        """Press the modifiers, then the key; if any press fails, release what went down."""
+        names = [*combo.modifiers, *([combo.key] if combo.key is not None else [])]
+        pressed: list[str] = []
+        try:
+            for name in names:
+                self._key_down(name)
+                pressed.append(name)
+        except BaseException:
+            for name in reversed(pressed):
+                self._key_up(name)
+            raise
 
     def key_up(self, combo: Combo) -> None:
         if combo.key is not None:

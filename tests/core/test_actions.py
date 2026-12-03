@@ -1,6 +1,7 @@
 import pytest
 
 from cua.core.actions import CLICK_HOLD_S, Actions
+from cua.core.backend import BackendError
 from cua.core.control import Control, Stopped
 from cua.core.held import HeldRegistry
 from cua.core.keys import KeyNameError, parse_combo
@@ -137,3 +138,38 @@ def test_pinch_split_sums_to_amount(act, fake):
     assert calls[0][4] == "begin" and calls[-1][4] == "end"
     vals = [c[5] for c in calls if c[4] == "change"]
     assert len(vals) == 10 and sum(vals) == pytest.approx(0.5)
+
+
+class NoPrintScreen(FakeBackend):
+    """Like the Mac backend: some portable key names have no key on this keyboard."""
+
+    def key(self, name, down):
+        if name == "printscreen":
+            raise BackendError("Key 'printscreen' does not exist on a Mac keyboard.")
+        super().key(name, down)
+
+
+def test_failed_key_down_releases_the_modifiers_it_pressed(held, control):
+    fake = NoPrintScreen()
+    act = Actions(fake, held, control, sleep=lambda s: None)
+    with pytest.raises(BackendError):
+        act.key_down(parse_combo("cmd+shift+printscreen"))
+    assert held.held() == []
+    assert of(fake, "key") == [("key", "cmd", True), ("key", "shift", True),
+                               ("key", "shift", False), ("key", "cmd", False)]
+
+
+def test_a_negative_hold_is_rejected_before_pressing(act, fake, held):
+    with pytest.raises(ValueError, match="hold_ms"):
+        act.press_combo(parse_combo("a"), hold_ms=-5)
+    assert of(fake, "key") == [] and held.held() == []
+
+
+def test_a_key_is_released_even_if_the_hold_fails(fake, held, control):
+    def broken_sleep(seconds):
+        raise RuntimeError("sleep failed")
+
+    act = Actions(fake, held, control, sleep=broken_sleep)
+    with pytest.raises(RuntimeError):
+        act.press_combo(parse_combo("ctrl+a"), hold_ms=100)
+    assert held.held() == []
