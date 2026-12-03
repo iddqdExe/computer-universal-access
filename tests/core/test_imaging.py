@@ -2,7 +2,14 @@ import io
 
 from PIL import Image, ImageDraw
 
-from cua.core.geometry import assign_indexes, fit_size, space_for_all, space_for_display
+from cua.core.geometry import (
+    Rect,
+    assign_indexes,
+    fit_size,
+    space_for_all,
+    space_for_display,
+    space_for_frame,
+)
 from cua.core.imaging import (
     composite,
     crop_for_zoom,
@@ -72,3 +79,12 @@ def test_a_blinking_text_caret_counts_as_still():
 
 def test_a_sheet_still_sliding_by_a_few_pixels_counts_as_moving():
     assert not screen_still(_screen_with_box(400), _screen_with_box(404))
+
+
+def test_composite_draws_a_frame_across_two_displays():
+    ds = assign_indexes([MAIN, EXT_RIGHT])
+    space = space_for_frame(Rect(1600, 100, 400, 300), ds, "fp", "normal")
+    img = composite([(ds[0], solid(ds[0].pixel_size, "red")),
+                     (ds[1], solid(ds[1].pixel_size, "blue"))], space)
+    assert img.size == (190, 143)
+    assert img.getpixel((10, 70)) == (255, 0, 0) and img.getpixel((150, 70)) == (0, 0, 255)

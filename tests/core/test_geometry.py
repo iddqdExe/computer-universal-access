@@ -5,10 +5,12 @@ from cua.core.geometry import (
     Rect,
     assign_indexes,
     fit_size,
+    home_display,
     layout_fingerprint,
     resolve_point,
     space_for_all,
     space_for_display,
+    space_for_frame,
 )
 
 from .conftest import EXT_LEFT, EXT_RIGHT, MAIN
@@ -68,3 +70,34 @@ def test_intersection_of_rects():
     assert Rect(0, 0, 100, 100).intersection(Rect(50, 60, 100, 100)) == Rect(50, 60, 50, 40)
     empty = Rect(0, 0, 10, 10).intersection(Rect(20, 20, 5, 5))
     assert empty.width == 0 and empty.height == 0 and not empty.contains(20, 20)
+
+
+def test_normal_frame_keeps_the_display_screenshot_density():
+    s = space_for_frame(Rect(100, 100, 800, 600), assign_indexes([MAIN, EXT_RIGHT]), "fp", "normal")
+    assert (s.target, s.region, s.image_width, s.image_height) == (
+        "frame", Rect(100, 100, 800, 600), 617, 463)
+
+
+def test_high_frame_uses_native_pixels_within_the_limits():
+    ds = assign_indexes([MAIN])
+    small = space_for_frame(Rect(100, 100, 200, 100), ds, "fp", "high")
+    big = space_for_frame(Rect(100, 100, 800, 600), ds, "fp", "high")
+    assert (small.image_width, small.image_height) == (400, 200)
+    assert (big.image_width, big.image_height) == (1238, 928)
+
+
+def test_frame_is_clipped_to_the_screens():
+    s = space_for_frame(Rect(1600, 1000, 400, 300), assign_indexes([MAIN]), "fp", "normal")
+    assert s.region == Rect(1600, 1000, 128, 117) and (s.image_width, s.image_height) == (99, 90)
+
+
+def test_frame_across_two_displays_takes_the_density_under_its_centre():
+    ds = assign_indexes([MAIN, EXT_RIGHT])
+    s = space_for_frame(Rect(1600, 100, 400, 300), ds, "fp", "normal")
+    assert home_display(s.region, ds).index == 2
+    assert (s.image_width, s.image_height) == (190, 143)
+
+
+def test_frame_off_every_display_is_an_error():
+    with pytest.raises(CoordinateError, match="not on any display"):
+        space_for_frame(Rect(5000, 5000, 100, 100), assign_indexes([MAIN]), "fp", "normal")

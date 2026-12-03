@@ -88,7 +88,7 @@ def layout_fingerprint(displays: list[Display]) -> str:
 
 @dataclass(frozen=True)
 class ImageSpace:
-    target: int | Literal["all"]
+    target: int | Literal["all", "frame"]  # "frame": a window or a region of the screens
     region: Rect
     image_width: int
     image_height: int
@@ -119,6 +119,53 @@ def space_for_all(displays: list[Display], fingerprint: str) -> ImageSpace:
     scale = max(d.scale for d in displays)
     w, h = fit_size(round(region.width * scale), round(region.height * scale))
     return ImageSpace("all", region, w, h, fingerprint)
+
+
+def _overlap_area(a: Rect, b: Rect) -> float:
+    o = a.intersection(b)
+    return o.width * o.height
+
+
+def home_display(region: Rect, displays: list[Display]) -> Display:
+    """The display under the region's centre, else the one it overlaps most."""
+    cx, cy = region.x + region.width / 2, region.y + region.height / 2
+    for d in displays:
+        if d.bounds.contains(cx, cy):
+            return d
+    best = max(displays, key=lambda d: _overlap_area(region, d.bounds), default=None)
+    if best is None or _overlap_area(region, best.bounds) <= 0:
+        raise CoordinateError(
+            f"The area ({region.x:g}, {region.y:g}, {region.width:g}, {region.height:g}) "
+            "is not on any display."
+        )
+    return best
+
+
+def space_for_frame(
+    region: Rect, displays: list[Display], fingerprint: str, detail: Literal["normal", "high"]
+) -> ImageSpace:
+    """Image space of a window or region, clipped to the screens it overlaps.
+
+    normal keeps the pixel density of its display's screenshot (cost grows with area);
+    high uses native pixels. Both stay within fit_size's limits.
+    """
+    if region.width <= 0 or region.height <= 0:
+        raise CoordinateError("A window or region needs a positive width and height.")
+    touched = [d for d in displays if _overlap_area(region, d.bounds) > 0]
+    if not touched:
+        home_display(region, [])  # raises the "not on any display" error
+    box = touched[0].bounds
+    for d in touched[1:]:
+        box = box.union(d.bounds)
+    clipped = region.intersection(box)
+    home = home_display(clipped, touched)
+    if detail == "high":
+        density = max(d.scale for d in touched)
+    else:
+        density = space_for_display(home, fingerprint).image_width / home.bounds.width
+    w, h = fit_size(max(1, round(clipped.width * density)),
+                    max(1, round(clipped.height * density)))
+    return ImageSpace("frame", clipped, w, h, fingerprint)
 
 
 def resolve_point(
