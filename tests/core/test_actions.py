@@ -173,3 +173,25 @@ def test_a_key_is_released_even_if_the_hold_fails(fake, held, control):
     with pytest.raises(RuntimeError):
         act.press_combo(parse_combo("ctrl+a"), hold_ms=100)
     assert held.held() == []
+
+
+def test_unicode_newlines_press_return(fake, act):
+    act.type_text("ab\ncd\r\nef")
+    assert [c for c in fake.calls if c[0] in ("type_unicode", "key")] == [
+        ("type_unicode", "ab"), ("key", "enter", True), ("key", "enter", False),
+        ("type_unicode", "cd"), ("key", "enter", True), ("key", "enter", False),
+        ("type_unicode", "ef")]
+
+
+def test_long_unicode_text_can_be_stopped_between_chunks(fake, held, control):
+    act = Actions(fake, held, control, sleep=lambda s: None)
+    typed = []
+
+    def type_unicode(text):
+        typed.append(text)
+        control.stop("test")
+
+    fake.type_unicode = type_unicode
+    with pytest.raises(Stopped):
+        act.type_text("x" * 500)
+    assert len(typed) == 1 and len(typed[0]) < 500

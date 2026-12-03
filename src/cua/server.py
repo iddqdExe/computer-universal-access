@@ -87,6 +87,11 @@ The user can stop you with a hotkey; then tools fail with "Stopped by the user":
 before calling resume. Never type passwords or secrets."""
 
 
+def _both_or_neither(x: float | None, y: float | None) -> None:
+    if (x is None) != (y is None):
+        raise ToolError("Pass both x and y, or neither to act at the cursor.")
+
+
 def _within_a_minute(total_ms: int) -> None:
     if total_ms > MAX_SEQUENCE_MS:
         raise ToolError(f"That would take {total_ms} ms; one call may take {MAX_SEQUENCE_MS} ms.")
@@ -574,6 +579,7 @@ def build_server(
     ) -> Any:
         """Click at a point (or at the cursor). count=2 double-click; modifiers e.g. ["cmd"]."""
         mods = parse_combo("+".join(modifiers)).modifiers if modifiers else ()
+        _both_or_neither(x, y)
         if x is None or y is None:
             gx, gy, on = rt.cursor_point(press=True)
             target: SpaceKey | None = rt.last_target
@@ -693,6 +699,7 @@ def build_server(
             raise ToolError(f"{kind} needs amount.")
         if kind == "swipe" and direction is None:
             raise ToolError("swipe needs direction.")
+        _both_or_neither(x, y)
         if x is None or y is None:
             gx, gy, on = rt.cursor_point()
             target: SpaceKey | None = rt.last_target
@@ -772,8 +779,9 @@ def build_server(
         return on.index if on else None
 
     @tool(action=True)
-    def focus_window(window_id: str, screenshot: bool = True) -> Any:
+    def focus_window(window_id: str | int, screenshot: bool = True) -> Any:
         """Bring a window (id from list_windows) to the front."""
+        window_id = str(window_id)  # list_windows prints ids as bare numbers
         on = window_display(window_id)
         with control.acting(on):
             backend.focus_window(window_id)

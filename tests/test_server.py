@@ -765,3 +765,24 @@ async def test_plain_screenshot_after_a_window_shows_its_display(server, fake):
         await c.call_tool("screenshot", {"window": "w7"})
         r = await c.call_tool("screenshot", {})
     assert text(r).startswith('display 2 "Ext"')
+
+
+# --- deferred minors: windows, input, apps ---------------------------------------------
+
+
+async def test_focus_window_takes_a_numeric_id(server, fake):
+    fake.windows = [dataclasses.replace(NOTES, id="7")]
+    async with Client(server) as c:
+        r = await c.call_tool("focus_window", {"window_id": 7, "screenshot": False})
+    assert not r.is_error and ("focus_window", "7") in fake.calls
+
+
+@pytest.mark.parametrize("tool,args", [
+    ("click", {"x": 10}), ("click", {"y": 10}),
+    ("gesture", {"kind": "pinch", "amount": 0.5, "y": 10}),
+])
+async def test_half_a_point_is_an_error_not_a_press_at_the_cursor(server, fake, tool, args):
+    async with Client(server) as c:
+        r = await c.call_tool(tool, {**args, "screenshot": False})
+    assert r.is_error and "both x and y" in text(r)
+    assert not [x for x in fake.calls if x[0] in ("mouse_button", "gesture")]
