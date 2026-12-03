@@ -836,9 +836,11 @@ def build_server(
             backend.ui_focus(element_id)
         return f"Focused {element_id}."
 
-    @tool(action=True)
+    @tool(action=False)  # never queued behind a running action: it is the way out of one
     def release_all() -> str:
         """Release every held key, mouse button and gamepad."""
+        if rt.observer:
+            raise ToolError(OBSERVER_MESSAGE)
         released = held.release_all()
         return "Released: " + (", ".join(released) if released else "nothing was held")
 

@@ -54,3 +54,33 @@ def test_the_controlling_server_shows_the_status_item_and_hotkey(started):
 
 def test_a_view_only_server_shows_no_status_item(started):
     assert started(controls=False) == ["stdio"]
+
+
+def test_sigterm_leaves_the_sleep_hold_to_the_os(monkeypatch, tmp_path):
+    """os._exit ends the hold with the process; taking its lock in the handler could deadlock."""
+    monkeypatch.setenv("CUA_LOG_DIR", str(tmp_path))
+    backend = MacLikeFake()
+    monkeypatch.setattr(entry, "_make_backend", lambda: backend)
+    monkeypatch.setattr(entry, "InstanceLock", StubLock)
+    handlers: list = []
+    monkeypatch.setattr(entry, "watch_sigterm", handlers.append)
+
+    class Exited(BaseException):
+        pass
+
+    holds_at_exit: list[list[bool]] = []
+
+    def exit_now(code):
+        holds_at_exit.append(list(backend.awake))
+        raise Exited
+
+    monkeypatch.setattr(entry.os, "_exit", exit_now)
+
+    def appkit(server, rt, settings):
+        rt.awake.touch()
+        handlers[0]()  # SIGTERM arrives
+
+    monkeypatch.setattr(entry, "_run_with_appkit", appkit)
+    with pytest.raises(Exited):
+        entry.main()
+    assert holds_at_exit == [[True]]

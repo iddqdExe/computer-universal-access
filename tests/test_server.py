@@ -1,7 +1,9 @@
 import dataclasses
 import io
+import threading
 import time
 
+import anyio
 import pytest
 from mcp.client import Client
 from PIL import Image as PILImage
@@ -786,3 +788,45 @@ async def test_half_a_point_is_an_error_not_a_press_at_the_cursor(server, fake, 
         r = await c.call_tool(tool, {**args, "screenshot": False})
     assert r.is_error and "both x and y" in text(r)
     assert not [x for x in fake.calls if x[0] in ("mouse_button", "gesture")]
+
+
+# --- deferred minors: server robustness ----------------------------------------------
+
+
+class StuckFake(FakeBackend):
+    """Pressing "a" hangs until the test lets it go."""
+
+    def __init__(self, *args) -> None:
+        super().__init__(*args)
+        self.pressing = threading.Event()
+        self.let_go = threading.Event()
+
+    def key(self, name, down):
+        if name == "a" and down:
+            self.pressing.set()
+            self.let_go.wait(10)
+        super().key(name, down)
+
+
+async def test_release_all_does_not_wait_for_a_running_action(tmp_path):
+    fake = StuckFake([MAIN, EXT_LEFT])
+    server, rt = build_server(fake, Settings("ctrl+alt+esc", 30.0, 0, tmp_path))
+    async with Client(server) as c:
+        await c.call_tool("key_down", {"combo": "shift"})
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(c.call_tool, "key", {"combo": "a", "screenshot": False})
+            try:
+                assert await anyio.to_thread.run_sync(fake.pressing.wait, 5)
+                with anyio.fail_after(2):
+                    r = await c.call_tool("release_all", {})
+            finally:
+                fake.let_go.set()
+    assert "key:shift" in text(r) and rt.held.held() == []
+    assert ("key", "shift", False) in fake.calls
+
+
+async def test_a_view_only_server_still_refuses_release_all(fake, tmp_path):
+    server, _ = build_server(fake, Settings("ctrl+alt+esc", 30.0, 0, tmp_path), observer=True)
+    async with Client(server) as c:
+        r = await c.call_tool("release_all", {})
+    assert r.is_error and "Another Claude Code session" in text(r)

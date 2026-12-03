@@ -31,3 +31,15 @@ def test_log_masks_text_and_clipboard(tmp_path):
         assert secret not in body
     assert "<text: 11 chars>" in body and "<text: 7 chars>" in body
     assert "<clipboard: 9 chars>" in body and "'x': 10" in body
+
+
+def test_log_masks_ui_tree_and_window_lists(tmp_path):
+    log = ActionLog(tmp_path)
+    log.record("ui_tree", {"scope": "window"},
+               'e1 AXTextField "Card" value="4111 1111" (1, 2, 3, 4)\n'
+               'e2 AXButton "Pay" (5, 6, 7, 8)')
+    log.record("list_windows", {}, 'w1 Mail "Re: salary review" display 1 (0, 0, 800, 600)')
+    body = (Path(tmp_path) / "actions.log").read_text(encoding="utf-8")
+    for secret in ("4111", "Card", "salary"):
+        assert secret not in body
+    assert "<ui_tree: 2 lines>" in body and "<list_windows: 1 lines>" in body

@@ -10,6 +10,7 @@ dependencies = [
     "pyobjc-framework-ScreenCaptureKit>=13.1; sys_platform == 'darwin'",
     "pyobjc-framework-ApplicationServices>=13.1; sys_platform == 'darwin'",
     "pyobjc-framework-Cocoa>=13.1; sys_platform == 'darwin'",
+    "pydantic>=2.12,<3",
 ]
 
 [project.scripts]

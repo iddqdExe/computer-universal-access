@@ -63,7 +63,10 @@ def test_stdio_smoke(tmp_path):
     finally:
         if p.poll() is None:
             p.kill()
-    assert "key shift False" in trace.read_text()
+    lines = trace.read_text().splitlines()
+    assert "key shift False" in lines
+    assert [x for x in lines if x.startswith("keep_awake")] == ["keep_awake True",
+                                                                 "keep_awake False"]
 
 
 def _initialize(p, q):

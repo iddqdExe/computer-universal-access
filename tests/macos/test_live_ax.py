@@ -96,3 +96,27 @@ def test_ui_tree_marks_elements_outside_their_scroll_area_or_window(runtime, win
     assert not by_name[TestWindow.BUTTON_TITLE].hidden
     assert by_name["Scrolled Away"].hidden
     assert by_name["Past The Edge"].hidden
+
+
+class _StaleWorkspace:
+    """NSWorkspace as a process without an AppKit loop sees it: stuck at its first look."""
+
+    def __init__(self, app) -> None:
+        self._app = app
+
+    def sharedWorkspace(self):
+        return self
+
+    def frontmostApplication(self):
+        return self._app
+
+
+def test_ui_tree_reads_the_app_in_front_now_not_a_stale_snapshot(runtime, target, monkeypatch):
+    from AppKit import NSRunningApplication
+
+    import cua.macos.ax as ax
+
+    monkeypatch.setattr(ax, "NSWorkspace", _StaleWorkspace(
+        NSRunningApplication.currentApplication()))
+    names = {e.name for e in runtime.backend.ui_tree("window", True, 300)}
+    assert target.button_title in names
