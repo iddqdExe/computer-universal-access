@@ -1,0 +1,35 @@
+"""Settings from environment variables."""
+
+from __future__ import annotations
+
+import os
+import sys
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+
+
+@dataclass(frozen=True)
+class Settings:
+    hotkey: str
+    idle_release_s: float
+    settle_ms: int
+    log_dir: Path
+
+
+def _default_log_dir(env: Mapping[str, str]) -> Path:
+    if sys.platform == "win32":
+        base = env.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        return Path(base) / "computer-universal-access" / "logs"
+    home = env.get("HOME") or str(Path.home())
+    return Path(home) / "Library" / "Logs" / "computer-universal-access"
+
+
+def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
+    log_dir = env.get("CUA_LOG_DIR")
+    return Settings(
+        hotkey=env.get("CUA_HOTKEY", "ctrl+alt+esc"),
+        idle_release_s=float(env.get("CUA_IDLE_RELEASE_S", "30")),
+        settle_ms=int(env.get("CUA_SETTLE_MS", "250")),
+        log_dir=Path(log_dir) if log_dir else _default_log_dir(env),
+    )

@@ -1,0 +1,31 @@
+from pathlib import Path
+
+from cua.config import load_settings
+from cua.core.actionlog import ActionLog
+
+
+def test_defaults(tmp_path):
+    s = load_settings({"CUA_LOG_DIR": str(tmp_path)})
+    assert (s.hotkey, s.idle_release_s, s.settle_ms) == ("ctrl+alt+esc", 30.0, 250)
+    assert s.log_dir == tmp_path
+
+
+def test_env_overrides():
+    s = load_settings({"CUA_HOTKEY": "ctrl+shift+f12", "CUA_IDLE_RELEASE_S": "5",
+                       "CUA_SETTLE_MS": "0", "HOME": "/Users/x"})
+    assert (s.hotkey, s.idle_release_s, s.settle_ms) == ("ctrl+shift+f12", 5.0, 0)
+    assert s.log_dir.name in ("computer-universal-access", "logs")
+
+
+def test_log_masks_text_and_clipboard(tmp_path):
+    log = ActionLog(tmp_path)
+    log.record("run_sequence", {"steps": [{"action": "type", "text": "secret-pass"}]}, "ok")
+    log.record("type_text", {"text": "hunter2", "mode": "unicode"}, "ok")
+    log.record("clipboard_get", {}, "token-123")
+    log.record("clipboard_set", {"text": "abc"}, "ok")
+    log.record("click", {"x": 10, "y": 20}, "ok")
+    body = (Path(tmp_path) / "actions.log").read_text(encoding="utf-8")
+    for secret in ("secret-pass", "hunter2", "token-123", "abc"):
+        assert secret not in body
+    assert "<text: 11 chars>" in body and "<text: 7 chars>" in body
+    assert "<clipboard: 9 chars>" in body and "'x': 10" in body
