@@ -1,0 +1,100 @@
+"""Entry point: pick the backend, take the instance lock, serve MCP over stdio.
+
+On macOS with the real backend the main thread runs the AppKit loop (status item,
+overlay, hotkey) and MCP runs in a background thread. When stdin closes the server
+releases all held input and exits.
+"""
+
+from __future__ import annotations
+
+import os
+import signal
+import sys
+import tempfile
+import threading
+from pathlib import Path
+from typing import Any
+
+import anyio
+
+from .config import Settings, load_settings
+from .core.control import InstanceLock
+from .core.held import Watchdog
+from .server import Runtime, build_server
+
+LOCK_NAME = "computer-universal-access.lock"
+
+
+def _log(message: str) -> None:
+    print(f"cua: {message}", file=sys.stderr, flush=True)
+
+
+def _make_backend() -> Any:
+    if os.environ.get("CUA_BACKEND") == "fake":
+        from .fake import FakeBackend
+
+        return FakeBackend()
+    if sys.platform == "darwin":
+        try:
+            from .macos import MacBackend
+        except ImportError as exc:
+            _log(f"macOS backend is not available: {exc}")
+            sys.exit(1)
+        return MacBackend()
+    _log(f"platform {sys.platform} is not supported yet")
+    sys.exit(1)
+
+
+def _run_with_appkit(server: Any, rt: Runtime, settings: Settings) -> None:
+    from AppKit import NSApplication, NSApplicationActivationPolicyAccessory
+    from PyObjCTools import AppHelper
+
+    app = NSApplication.sharedApplication()
+    app.setActivationPolicy_(NSApplicationActivationPolicyAccessory)
+    try:
+        from .macos.ui import MacUI
+    except ImportError:
+        MacUI = None  # noqa: N806 - the UI module arrives with the overlay task
+    if MacUI is not None:
+        ui = MacUI(rt.control, settings, rt.backend)
+        rt.control.on_change = ui.on_state
+        ui.start()
+
+    def serve() -> None:
+        try:
+            anyio.run(server.run_stdio_async)
+        except Exception as exc:  # report, then shut down cleanly
+            _log(f"server stopped: {exc!r}")
+        finally:
+            rt.held.release_all()
+            AppHelper.callAfter(AppHelper.stopEventLoop)
+
+    threading.Thread(target=serve, name="cua-mcp", daemon=True).start()
+    AppHelper.runEventLoop(installInterrupt=True)
+
+
+def main() -> None:
+    settings = load_settings()
+    backend = _make_backend()
+    lock = InstanceLock(Path(tempfile.gettempdir()) / LOCK_NAME)
+    observer = not lock.acquire()
+    if observer:
+        _log("another session controls this computer; running in view-only mode")
+    server, rt = build_server(backend, settings, observer=observer)
+    watchdog = Watchdog(rt.held)
+    watchdog.start()
+
+    def on_term(signum: int, frame: Any) -> None:
+        rt.held.release_all()
+        os._exit(0)
+
+    signal.signal(signal.SIGTERM, on_term)
+    try:
+        if backend.platform == "darwin":
+            _run_with_appkit(server, rt, settings)
+        else:
+            server.run()
+    finally:
+        rt.held.release_all()
+        watchdog.stop()
+        lock.release()
