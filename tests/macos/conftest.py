@@ -18,6 +18,19 @@ def runtime(tmp_path):
     rt.held.release_all()
 
 
+@pytest.fixture
+def target(runtime):
+    """A separate-process app with one button, brought to the front."""
+    from .helpers import TargetApp
+
+    app = TargetApp()
+    try:
+        app.bring_to_front(runtime.backend)
+        yield app
+    finally:
+        app.close()
+
+
 def call(runtime, tool, args):
     import anyio
     from mcp.client import Client

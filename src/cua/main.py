@@ -51,14 +51,11 @@ def _run_with_appkit(server: Any, rt: Runtime, settings: Settings) -> None:
 
     app = NSApplication.sharedApplication()
     app.setActivationPolicy_(NSApplicationActivationPolicyAccessory)
-    try:
-        from .macos.ui import MacUI
-    except ImportError:
-        MacUI = None  # noqa: N806 - the UI module arrives with the overlay task
-    if MacUI is not None:
-        ui = MacUI(rt.control, settings, rt.backend)
-        rt.control.on_change = ui.on_state
-        ui.start()
+    from .macos.ui import MacUI
+
+    ui = MacUI(rt.control, settings, rt.backend)
+    rt.control.on_change = ui.on_state
+    ui.start()
 
     def serve() -> None:
         try:

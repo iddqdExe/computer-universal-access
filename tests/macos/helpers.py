@@ -7,7 +7,12 @@ and typing only when our text view has keyboard focus, so nothing reaches other 
 from __future__ import annotations
 
 import os
+import queue
+import subprocess
+import sys
+import threading
 import time
+from pathlib import Path
 
 import objc
 import pytest
@@ -321,3 +326,67 @@ def terminate(bundle_id: str, timeout_s: float = 5.0) -> None:
     deadline = time.monotonic() + timeout_s
     while is_running(bundle_id) and time.monotonic() < deadline:
         time.sleep(0.1)
+
+
+def front_pid() -> int | None:
+    front = NSWorkspace.sharedWorkspace().frontmostApplication()
+    return None if front is None else front.processIdentifier()
+
+
+def focused_app_pid() -> int | None:
+    """The focused app asked from the system right now (no AppKit event loop needed)."""
+    from ApplicationServices import (
+        AXUIElementCopyAttributeValue,
+        AXUIElementCreateSystemWide,
+        AXUIElementGetPid,
+        kAXFocusedApplicationAttribute,
+    )
+
+    err, app = AXUIElementCopyAttributeValue(
+        AXUIElementCreateSystemWide(), kAXFocusedApplicationAttribute, None
+    )
+    if err != 0 or app is None:
+        return None
+    err, pid = AXUIElementGetPid(app, None)
+    return pid if err == 0 else None
+
+
+class TargetApp:
+    """tests/macos/target_app.py in its own process; its stdout lines are queued."""
+
+    def __init__(self) -> None:
+        from . import target_app
+
+        self.title = target_app.TITLE
+        self.button_title = target_app.BUTTON_TITLE
+        self.proc = subprocess.Popen(
+            [sys.executable, str(Path(target_app.__file__))], stdout=subprocess.PIPE, text=True
+        )
+        self.lines: queue.Queue[str] = queue.Queue()
+        threading.Thread(target=self._read, daemon=True).start()
+        assert self.next_line(10) == "ready"
+
+    def _read(self) -> None:
+        for line in self.proc.stdout:
+            self.lines.put(line.strip())
+
+    def next_line(self, timeout: float) -> str | None:
+        try:
+            return self.lines.get(timeout=timeout)
+        except queue.Empty:
+            return None
+
+    def bring_to_front(self, backend, timeout: float = 5.0) -> None:
+        deadline = time.monotonic() + timeout
+        while not any(w.title == self.title for w in backend.list_windows()):
+            assert time.monotonic() < deadline, "target app window did not appear"
+            pump(0.1)
+        window = next(w for w in backend.list_windows() if w.title == self.title)
+        backend.focus_window(window.id)
+        while front_pid() != self.proc.pid:
+            assert time.monotonic() < deadline, "target app did not come to the front"
+            pump(0.05)
+
+    def close(self) -> None:
+        self.proc.terminate()
+        self.proc.wait(5)
