@@ -38,7 +38,8 @@ def read_responses(q, count, timeout):
 def test_stdio_smoke(tmp_path):
     trace = tmp_path / "trace"
     env = {**os.environ, "CUA_BACKEND": "fake", "CUA_FAKE_TRACE": str(trace),
-           "CUA_LOG_DIR": str(tmp_path), "CUA_SETTLE_MS": "0"}
+           "CUA_LOG_DIR": str(tmp_path), "CUA_SETTLE_MS": "0",
+           "TMPDIR": str(tmp_path)}  # own instance lock: a real server may be running
     p = subprocess.Popen([str(SCRIPT)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                          stderr=subprocess.PIPE, env=env)
     q = reader(p)

@@ -20,6 +20,7 @@ EVENT_INTERVAL_S = 0.016
 PIXEL_STEP = 40
 MOMENTUM_STEPS = 8
 MOMENTUM_DECAY = 0.85
+CLICK_HOLD_S = 0.06  # a release at the same instant as the press is missed by menus
 
 
 def _ease(t: float) -> float:
@@ -95,6 +96,7 @@ class Actions:
             for n in range(1, count + 1):
                 self.control.check()
                 self.backend.mouse_button(button, True, gx, gy, n)
+                self.sleep(CLICK_HOLD_S)
                 self.backend.mouse_button(button, False, gx, gy, n)
         finally:
             self._release_modifiers(modifiers)

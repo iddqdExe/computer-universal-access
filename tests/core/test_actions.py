@@ -1,6 +1,6 @@
 import pytest
 
-from cua.core.actions import Actions
+from cua.core.actions import CLICK_HOLD_S, Actions
 from cua.core.control import Control, Stopped
 from cua.core.held import HeldRegistry
 from cua.core.keys import KeyNameError, parse_combo
@@ -29,6 +29,16 @@ def act(fake, held, control):
 
 def of(fake, name):
     return [c for c in fake.calls if c[0] == name]
+
+
+def test_click_holds_the_button_like_a_person(fake, held, control):
+    """Menus miss clicks whose release arrives at the same instant as the press."""
+    act = Actions(fake, held, control, sleep=lambda s: fake.calls.append(("sleep", s)))
+    act.click(10, 20)
+    i = fake.calls.index(("mouse_button", "left", True, 10, 20, 1))
+    assert fake.calls[i + 1] == ("sleep", CLICK_HOLD_S)
+    assert fake.calls[i + 2] == ("mouse_button", "left", False, 10, 20, 1)
+    assert CLICK_HOLD_S == 0.06
 
 
 def test_double_click_sequence(act, fake):

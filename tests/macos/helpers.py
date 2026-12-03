@@ -359,8 +359,10 @@ class TargetApp:
 
         self.title = target_app.TITLE
         self.button_title = target_app.BUTTON_TITLE
+        # stderr must not inherit the caller's pipe: an orphaned app would keep it open
         self.proc = subprocess.Popen(
-            [sys.executable, str(Path(target_app.__file__))], stdout=subprocess.PIPE, text=True
+            [sys.executable, str(Path(target_app.__file__))],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
         )
         self.lines: queue.Queue[str] = queue.Queue()
         threading.Thread(target=self._read, daemon=True).start()
@@ -390,3 +392,42 @@ class TargetApp:
     def close(self) -> None:
         self.proc.terminate()
         self.proc.wait(5)
+
+
+def menu_title_center(pid: int, title: str) -> tuple[float, float]:
+    """Center of a menu bar title of the app with this pid (global points)."""
+    from ApplicationServices import (
+        AXUIElementCopyAttributeValue,
+        AXUIElementCreateApplication,
+        AXValueGetValue,
+        kAXChildrenAttribute,
+        kAXMenuBarAttribute,
+        kAXPositionAttribute,
+        kAXSizeAttribute,
+        kAXTitleAttribute,
+        kAXValueCGPointType,
+        kAXValueCGSizeType,
+    )
+
+    def attr(element, name):
+        err, value = AXUIElementCopyAttributeValue(element, name, None)
+        assert err == 0, f"AX error {err} reading {name}"
+        return value
+
+    bar = attr(AXUIElementCreateApplication(pid), kAXMenuBarAttribute)
+    for item in attr(bar, kAXChildrenAttribute):
+        if str(attr(item, kAXTitleAttribute)) == title:
+            _, p = AXValueGetValue(attr(item, kAXPositionAttribute), kAXValueCGPointType, None)
+            _, s = AXValueGetValue(attr(item, kAXSizeAttribute), kAXValueCGSizeType, None)
+            return p.x + s.width / 2, p.y + s.height / 2
+    raise AssertionError(f"no menu bar title {title!r}")
+
+
+def open_menu_count(pid: int) -> int:
+    """Open menus (pop-up menu windows) of the app with this pid."""
+    infos = Quartz.CGWindowListCopyWindowInfo(
+        Quartz.kCGWindowListOptionOnScreenOnly, Quartz.kCGNullWindowID
+    )
+    return sum(1 for i in infos or []
+               if int(i["kCGWindowOwnerPID"]) == pid
+               and int(i.get("kCGWindowLayer", 0)) == Quartz.kCGPopUpMenuWindowLevel)

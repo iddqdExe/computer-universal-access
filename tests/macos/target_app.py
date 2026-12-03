@@ -1,7 +1,8 @@
 """A tiny AppKit app run as a separate process for cross-process tests.
 
 It shows one window with a button, prints "ready" once on screen and
-"pressed" on every press of the button.
+"pressed" on every press of the button. Its menu bar has two menus, "Alpha"
+and "Beta", for menu-tracking tests.
 """
 
 from __future__ import annotations
@@ -13,6 +14,8 @@ from AppKit import (
     NSBackingStoreBuffered,
     NSButton,
     NSMakeRect,
+    NSMenu,
+    NSMenuItem,
     NSObject,
     NSScreen,
     NSWindow,
@@ -21,6 +24,7 @@ from AppKit import (
 
 TITLE = "cua-target-app"
 BUTTON_TITLE = "Target Button"
+MENUS = {"Alpha": ["One", "Two"], "Beta": ["Three", "Four"]}
 
 
 class _Target(NSObject):
@@ -31,9 +35,22 @@ class _Target(NSObject):
         print("pressed", flush=True)
 
 
+def _main_menu():
+    bar = NSMenu.alloc().init()
+    for title, items in (("cua-target", []), *MENUS.items()):
+        holder = NSMenuItem.alloc().init()
+        menu = NSMenu.alloc().initWithTitle_(title)
+        for name in items:
+            menu.addItemWithTitle_action_keyEquivalent_(name, "noop:", "")
+        holder.setSubmenu_(menu)
+        bar.addItem_(holder)
+    return bar
+
+
 def main() -> None:
     app = NSApplication.sharedApplication()
     app.setActivationPolicy_(NSApplicationActivationPolicyRegular)
+    app.setMainMenu_(_main_menu())
     frame = NSScreen.mainScreen().frame()
     w, h = 400, 200
     window = NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(
