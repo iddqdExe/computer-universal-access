@@ -1,9 +1,16 @@
 import io
 
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from cua.core.geometry import assign_indexes, fit_size, space_for_all, space_for_display
-from cua.core.imaging import composite, crop_for_zoom, downscale, encode_jpeg, encode_png
+from cua.core.imaging import (
+    composite,
+    crop_for_zoom,
+    downscale,
+    encode_jpeg,
+    encode_png,
+    screen_still,
+)
 
 from .conftest import EXT_RIGHT, MAIN, solid
 
@@ -44,3 +51,24 @@ def test_encoders_produce_decodable_images():
     img = solid((50, 40), "green")
     assert Image.open(io.BytesIO(encode_jpeg(img))).format == "JPEG"
     assert Image.open(io.BytesIO(encode_png(img))).size == (50, 40)
+
+
+def _screen_with_box(top: int) -> Image.Image:
+    img = solid((3456, 2234), "white")
+    ImageDraw.Draw(img).rectangle((1200, top, 2200, top + 600), fill=(90, 90, 90))
+    return img
+
+
+def test_identical_frames_are_still():
+    assert screen_still(_screen_with_box(400), _screen_with_box(400))
+
+
+def test_a_blinking_text_caret_counts_as_still():
+    a = _screen_with_box(400)
+    b = a.copy()
+    ImageDraw.Draw(b).rectangle((300, 300, 301, 336), fill="black")
+    assert screen_still(a, b)
+
+
+def test_a_sheet_still_sliding_by_a_few_pixels_counts_as_moving():
+    assert not screen_still(_screen_with_box(400), _screen_with_box(404))

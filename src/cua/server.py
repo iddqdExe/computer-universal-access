@@ -29,7 +29,14 @@ from .core.geometry import (
     space_for_display,
 )
 from .core.held import HeldRegistry
-from .core.imaging import composite, crop_for_zoom, downscale, encode_jpeg, encode_png
+from .core.imaging import (
+    composite,
+    crop_for_zoom,
+    downscale,
+    encode_jpeg,
+    encode_png,
+    screen_still,
+)
 from .core.keys import KeyNameError, parse_combo
 from .core.sequence import parse_steps, precise_sleep_until
 from .core.sequence import run_sequence as execute_sequence
@@ -42,6 +49,7 @@ OBSERVER_MESSAGE = (
     "Another Claude Code session controls this computer; only viewing tools work here."
 )
 LAYOUT_CHANGED = "Display layout changed since the last screenshot; take a new screenshot."
+STILL_WAIT_S = 1.5  # longest an action screenshot waits for animations to end
 
 INSTRUCTIONS = """\
 Controls this computer like a person: sees every display, moves the mouse, types, scrolls,
@@ -133,18 +141,43 @@ class Runtime:
 
     # --- screenshots ----------------------------------------------------------
 
-    def shot(self, display: Target | None) -> list[Any]:
+    def frames(self, target: Target) -> list[tuple[Display, Any]]:
+        """Fresh captures of the displays a screenshot of `target` shows."""
+        ds = self.backend.displays()
+        chosen = ds if target == "all" else [self._display(ds, target)]
+        return [(d, self.backend.capture(d)) for d in chosen]
+
+    def settled_frames(self, target: Target) -> list[tuple[Display, Any]]:
+        """Capture until two frames in a row match, so animations are over; give up after
+        STILL_WAIT_S and use the latest frame."""
+        frames = self.frames(target)
+        deadline = time.monotonic() + STILL_WAIT_S
+        while time.monotonic() < deadline:
+            latest = self.frames(target)
+            same = [d for d, _ in latest] == [d for d, _ in frames] and all(
+                screen_still(a, b) for (_, a), (_, b) in zip(frames, latest, strict=True))
+            frames = latest
+            if same:
+                break
+        return frames
+
+    def shot(
+        self, display: Target | None, frames: list[tuple[Display, Any]] | None = None
+    ) -> list[Any]:
         ds = self.backend.displays()
         fp = layout_fingerprint(ds)
         target: Target = display if display is not None else (self.last_target or 1)
+        wanted = ds if target == "all" else [self._display(ds, target)]
+        if frames is None or [d for d, _ in frames] != wanted:
+            frames = self.frames(target)
         if target == "all":
             space = space_for_all(ds, fp)
-            img = composite([(d, self.backend.capture(d)) for d in ds], space)
+            img = composite(frames, space)
             label = f"all {len(ds)} displays"
         else:
-            d = self._display(ds, target)
+            d, raw = frames[0]
             space = space_for_display(d, fp)
-            img = downscale(self.backend.capture(d), (space.image_width, space.image_height))
+            img = downscale(raw, (space.image_width, space.image_height))
             label = f'display {d.index} "{d.name}"'
         self.last_space[target] = space
         self.last_target = target
@@ -163,7 +196,8 @@ class Runtime:
         time.sleep(self.settings.settle_ms / 1000)
         if isinstance(target, int) and target > len(self.backend.displays()):
             target = 1
-        return [message, *self.shot(target)]
+        resolved: Target = target if target is not None else (self.last_target or 1)
+        return [message, *self.shot(resolved, self.settled_frames(resolved))]
 
     # --- tool call plumbing ---------------------------------------------------
 

@@ -1,10 +1,12 @@
 import dataclasses
 import io
+import time
 
 import pytest
 from mcp.client import Client
 from PIL import Image as PILImage
 
+import cua.server
 from cua.config import Settings
 from cua.core.backend import BackendError, UIElement, Unsupported
 from cua.core.geometry import Rect, fit_size
@@ -219,3 +221,51 @@ async def test_held_key_released_by_release_all(server, runtime):
         assert runtime.held.held() == ["key:shift"]
         r = await c.call_tool("release_all", {})
     assert "key:shift" in text(r) and runtime.held.held() == []
+
+
+class AnimatedFake(FakeBackend):
+    """The screen changes colour on each capture for `moving` captures, then holds."""
+
+    def __init__(self, moving: int):
+        super().__init__([MAIN])
+        self.moving = moving
+        self.captures = 0
+
+    def capture(self, display):
+        self.captures += 1
+        step = min(self.captures, self.moving + 1)
+        return PILImage.new("RGB", display.pixel_size, (0, step * 50 % 250, 0))
+
+
+async def test_action_screenshot_waits_for_the_screen_to_stop_changing(tmp_path):
+    import base64
+
+    fake = AnimatedFake(moving=3)
+    server, _ = build_server(fake, Settings("ctrl+alt+esc", 30.0, 0, tmp_path))
+    async with Client(server) as c:
+        r = await c.call_tool("mouse_move", {"x": 10, "y": 10})
+    img = PILImage.open(io.BytesIO(base64.b64decode(r.content[2].data)))
+    assert abs(img.getpixel((5, 5))[1] - 200) <= 6  # the settled frame, not a mid-animation one
+    assert fake.captures == 5  # 4 changing frames, then one repeat proves it settled
+
+
+async def test_action_screenshot_gives_up_waiting_on_a_screen_that_never_settles(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(cua.server, "STILL_WAIT_S", 0.3)
+    fake = AnimatedFake(moving=10_000)
+    server, _ = build_server(fake, Settings("ctrl+alt+esc", 30.0, 0, tmp_path))
+    async with Client(server) as c:
+        start = time.monotonic()
+        r = await c.call_tool("mouse_move", {"x": 10, "y": 10})
+        elapsed = time.monotonic() - start
+    assert "image" in r.content[1].text and fake.captures >= 2
+    assert elapsed < 1.0
+
+
+async def test_plain_screenshot_does_not_wait(tmp_path):
+    fake = AnimatedFake(moving=10_000)
+    server, _ = build_server(fake, Settings("ctrl+alt+esc", 30.0, 0, tmp_path))
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {})
+    assert fake.captures == 1

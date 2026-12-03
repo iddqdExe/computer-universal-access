@@ -4,9 +4,13 @@ from __future__ import annotations
 
 import io
 
-from PIL import Image
+from PIL import Image, ImageChops
 
 from .geometry import Display, ImageSpace, fit_size
+
+STILL_THUMB_WIDTH = 216  # compare ~16 px blocks of a Retina laptop screen
+STILL_LEVEL = 8  # grey-level change that marks a block as changed
+STILL_SHARE = 0.001  # this share of changed blocks still counts as still: a caret, a clock tick
 
 
 def downscale(img: Image.Image, size: tuple[int, int]) -> Image.Image:
@@ -14,6 +18,16 @@ def downscale(img: Image.Image, size: tuple[int, int]) -> Image.Image:
     if img.size == size:
         return img
     return img.resize(size, Image.Resampling.LANCZOS)
+
+
+def screen_still(a: Image.Image, b: Image.Image) -> bool:
+    """True if two captures of one display differ only by tiny changes."""
+    if a.size != b.size:
+        return False
+    factor = max(1, a.width // STILL_THUMB_WIDTH)
+    ta, tb = a.reduce(factor).convert("L"), b.reduce(factor).convert("L")
+    changed = sum(ImageChops.difference(ta, tb).histogram()[STILL_LEVEL + 1:])
+    return changed <= STILL_SHARE * ta.width * ta.height
 
 
 def composite(shots: list[tuple[Display, Image.Image]], space: ImageSpace) -> Image.Image:
