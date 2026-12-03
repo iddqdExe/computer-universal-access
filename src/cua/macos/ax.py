@@ -109,7 +109,7 @@ def _text(value) -> str:
     return ""
 
 
-def _focused_pid() -> int | None:
+def focused_app_pid() -> int | None:
     err, app = AXUIElementCopyAttributeValue(
         AXUIElementCreateSystemWide(), kAXFocusedApplicationAttribute, None)
     if err != kAXErrorSuccess or app is None:
@@ -124,7 +124,7 @@ def _front_app() -> tuple[int, str]:
     NSWorkspace updates its frontmost app only while an AppKit loop runs, and a view-only
     server runs none; it is the fallback when Accessibility cannot say.
     """
-    pid = _focused_pid()
+    pid = focused_app_pid()
     if pid is None:
         front = NSWorkspace.sharedWorkspace().frontmostApplication()
         if front is None:

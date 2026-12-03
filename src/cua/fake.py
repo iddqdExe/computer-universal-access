@@ -20,6 +20,8 @@ from .core.backend import (
 )
 from .core.geometry import Display, Rect, assign_indexes
 
+FAKE_HOST_PID = 1000  # the app Claude Code runs in, as the fake reports it
+
 SYSTEM_GESTURES = {
     "mission_control": "ctrl+up",
     "app_expose": "ctrl+down",
@@ -41,6 +43,8 @@ class FakeBackend:
         self.elements: list[UIElement] = []
         self.clipboard = ""
         self.awake: list[bool] = []  # keep_awake calls
+        self.front: int | None = None  # pid of the app in front
+        self.host: int | None = FAKE_HOST_PID
         self.granted = {"accessibility": True, "screen_recording": True}
         self._cursor = (0.0, 0.0)
         self._trace = os.environ.get("CUA_FAKE_TRACE")
@@ -140,6 +144,16 @@ class FakeBackend:
     def keep_awake(self, on: bool) -> None:
         self.awake.append(on)
         self._write_trace("keep_awake", on)
+
+    def front_app_pid(self) -> int | None:
+        return self.front
+
+    def activate_app(self, pid: int) -> None:
+        self.front = pid
+        self._record("activate_app", pid)
+
+    def host_app_pid(self) -> int | None:
+        return self.host
 
     def permissions(self) -> dict[str, bool]:
         return dict(self.granted)

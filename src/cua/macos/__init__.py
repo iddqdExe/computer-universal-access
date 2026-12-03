@@ -8,6 +8,7 @@ from PIL import Image
 
 from ..core.backend import GestureKind, GesturePhase, UIElement, WindowInfo
 from ..core.geometry import Display
+from . import apps as _apps
 from . import capture as _capture
 from . import displays as _displays
 from . import gestures as _gestures
@@ -31,6 +32,9 @@ class MacBackend:
         self.type_unicode = self._input.type_unicode
         self.scroll = self._input.scroll
         self.keep_awake = SleepBlocker().set
+        self.front_app_pid = _apps.front_app_pid
+        self.activate_app = _apps.activate_app
+        self.host_app_pid = _apps.host_app_pid
 
     def displays(self) -> list[Display]:
         return _displays.list_displays()
