@@ -415,6 +415,14 @@ class LateFake(FakeBackend):
         return PILImage.new("RGB", display.pixel_size, (0, 200 if late else 0, 0))
 
 
+async def test_settling_pauses_between_captures(tmp_path):
+    fake = AnimatedFake(moving=0)  # still from the start
+    server, _ = build_server(fake, Settings("ctrl+alt+esc", 30.0, 0, tmp_path))
+    async with Client(server) as c:
+        r = await c.call_tool("mouse_move", {"x": 10, "y": 10})
+    assert not r.is_error and fake.captures <= 12  # not a capture loop for STILL_SPAN_S
+
+
 async def test_action_screenshot_catches_a_change_that_starts_late(tmp_path):
     import base64
 
@@ -588,9 +596,10 @@ def _presses(fake):
 
 @pytest.mark.parametrize("tool,args", [
     ("click", {"x": UNDER_NOTCH[0], "y": UNDER_NOTCH[1]}),
-    ("drag", {"x1": 100, "y1": 100, "x2": UNDER_NOTCH[0], "y2": UNDER_NOTCH[1]}),
     ("drag", {"x1": UNDER_NOTCH[0], "y1": UNDER_NOTCH[1], "x2": 100, "y2": 100}),
     ("run_sequence", {"steps": [{"action": "click", "x": UNDER_NOTCH[0], "y": UNDER_NOTCH[1]}]}),
+    ("run_sequence", {"steps": [{"action": "move", "x": UNDER_NOTCH[0], "y": UNDER_NOTCH[1]},
+                                {"action": "mouse_down"}, {"action": "mouse_up"}]}),
 ])
 async def test_pressing_under_the_camera_notch_is_refused(notched, tool, args):
     server, fake = notched
@@ -610,6 +619,16 @@ async def test_pressing_with_the_cursor_under_the_notch_is_refused(notched, tool
         r = await c.call_tool(tool, {"screenshot": False} if tool == "click" else {})
     assert not moved.is_error  # pointing there is harmless
     assert r.is_error and "camera notch" in text(r) and not _presses(fake)
+
+
+async def test_a_drag_may_end_under_the_notch(notched):
+    """Dropping at the top edge (a window to fill the screen) is fine: no menu pushes it."""
+    server, fake = notched
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {"display": 1})
+        r = await c.call_tool("drag", {"x1": 600, "y1": 400, "x2": UNDER_NOTCH[0],
+                                       "y2": UNDER_NOTCH[1], "screenshot": False})
+    assert not r.is_error and _presses(fake)
 
 
 async def test_clicking_beside_the_notch_works(notched):
@@ -633,3 +652,14 @@ async def test_click_element_never_falls_back_to_a_click_under_the_notch(notched
         await c.call_tool("ui_tree", {})
         r = await c.call_tool("click_element", {"element_id": "e1", "screenshot": False})
     assert r.is_error and "camera notch" in text(r) and not _presses(fake)
+
+
+@pytest.mark.parametrize("tool,args", [
+    ("screenshot", {}), ("screenshot", {"display": "all"}),
+    ("screenshot", {"region": [0, 0, 10, 10]}), ("click", {"x": 1, "y": 1}),
+])
+async def test_without_an_active_display_tools_say_it_may_be_asleep(server, fake, tool, args):
+    fake.set_displays([])
+    async with Client(server) as c:
+        r = await c.call_tool(tool, args)
+    assert r.is_error and "No display is active" in text(r)

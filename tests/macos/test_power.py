@@ -6,9 +6,13 @@ import subprocess
 import sys
 import time
 
+import pytest
+
+from cua.core.backend import BackendError
+from cua.macos import power
 from cua.macos.power import ASSERTION_NAME, SleepBlocker
 
-KINDS = ["PreventUserIdleDisplaySleep", "PreventUserIdleSystemSleep"]
+KINDS = ["PreventUserIdleDisplaySleep", "PreventUserIdleSystemSleep", "UserIsActive"]
 
 
 def _ours(pid: int) -> list[str]:
@@ -41,3 +45,18 @@ def test_the_assertions_end_with_the_process():
     while _ours(pid) and time.monotonic() < deadline:
         time.sleep(0.1)
     assert _ours(pid) == []
+
+
+def test_a_failed_start_holds_nothing(monkeypatch):
+    real = power._iokit.IOPMAssertionCreateWithName
+    calls = []
+
+    def second_fails(kind, level, name, out):
+        calls.append(kind)
+        return real(kind, level, name, out) if len(calls) == 1 else -536870199
+
+    monkeypatch.setattr(power._iokit, "IOPMAssertionCreateWithName", second_fails)
+    b = SleepBlocker()
+    with pytest.raises(BackendError, match="0xe00002c9"):
+        b.set(True)
+    assert len(calls) == 2 and _ours(os.getpid()) == []
