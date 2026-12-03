@@ -32,6 +32,7 @@ from .core.geometry import (
     space_for_display,
     space_for_frame,
 )
+from .core.handback import HandBack, default_dir, valid_session
 from .core.held import HeldRegistry
 from .core.imaging import (
     composite,
@@ -149,6 +150,7 @@ class Runtime:
     frame_base: Target | None = None  # screenshot a region of it was taken in (window: home)
     elements: dict[str, UIElement] = field(default_factory=dict)
     action_lock: threading.Lock = field(default_factory=threading.Lock)
+    handback: HandBack | None = None  # brings the Claude window forward (controlling only)
 
     # --- displays and coordinates --------------------------------------------
 
@@ -337,9 +339,15 @@ class Runtime:
         result: Any = None
         try:
             with self.control.call_scope(scope or CallScope()), self.held.busy():
+                # After a prompt: the app the agent worked in comes back, unless the user
+                # stopped the agent with the hotkey (then nothing on screen may change).
+                if self.handback and self.control.state != "stopped":
+                    self.handback.restore()
                 if action:
                     if self.observer:
                         raise ToolError(OBSERVER_MESSAGE)
+                    if self.handback:
+                        self.handback.mark_acted()
                     with self.action_lock:
                         result = fn(**kwargs)
                 else:
@@ -375,6 +383,9 @@ def build_server(
         observer=observer,
         awake=KeepAwake(backend.keep_awake, settings.awake_min * 60),
     )
+    if not observer and valid_session(settings.session_id):
+        rt.handback = HandBack(backend, settings.session_id,
+                               settings.handback_dir or default_dir())
     server = MCPServer("computer", instructions=INSTRUCTIONS)
     act = rt.actions
 

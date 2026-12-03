@@ -1,5 +1,6 @@
 import dataclasses
 import io
+import json
 import threading
 import time
 
@@ -848,3 +849,49 @@ async def test_an_action_after_its_display_was_unplugged_is_not_reported_failed(
         r = await c.call_tool("type_text", {"text": "hi"})
     assert not r.is_error, text(r)
     assert r.content[1].text.startswith('display 1 "Built-in"')
+
+
+# --- hand-back: the Claude window comes forward when the agent needs the user -----------
+
+
+def handback_settings(tmp_path):
+    return Settings("ctrl+alt+esc", 30.0, 0, tmp_path, session_id="s1",
+                    handback_dir=tmp_path / "hb")
+
+
+async def test_actions_mark_the_session_and_views_do_not(fake, tmp_path):
+    server, _ = build_server(fake, handback_settings(tmp_path))
+    marker = tmp_path / "hb" / "s1.json"
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {"display": 1})
+        assert not marker.exists()
+        await c.call_tool("click", {"x": 10, "y": 10, "screenshot": False})
+    assert json.loads(marker.read_text()) == {"host_pid": 1000, "restore_pid": None}
+
+
+async def test_the_next_call_returns_the_app_a_prompt_took_the_front_from(fake, tmp_path):
+    server, _ = build_server(fake, handback_settings(tmp_path))
+    (tmp_path / "hb").mkdir()
+    (tmp_path / "hb" / "s1.json").write_text(json.dumps({"host_pid": 1000, "restore_pid": 77}))
+    fake.front = 1000
+    async with Client(server) as c:
+        r = await c.call_tool("screenshot", {"display": 1})
+    assert not r.is_error and ("activate_app", 77) in fake.calls
+
+
+async def test_no_app_is_brought_back_while_the_user_has_stopped_the_agent(fake, tmp_path):
+    server, rt = build_server(fake, handback_settings(tmp_path))
+    (tmp_path / "hb").mkdir()
+    (tmp_path / "hb" / "s1.json").write_text(json.dumps({"host_pid": 1000, "restore_pid": 77}))
+    fake.front = 1000
+    rt.control.stop("hotkey")
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {"display": 1})
+    assert ("activate_app", 77) not in fake.calls
+
+
+async def test_a_view_only_server_never_marks(fake, tmp_path):
+    server, _ = build_server(fake, handback_settings(tmp_path), observer=True)
+    async with Client(server) as c:
+        r = await c.call_tool("click", {"x": 10, "y": 10, "screenshot": False})
+    assert r.is_error and not (tmp_path / "hb").exists()

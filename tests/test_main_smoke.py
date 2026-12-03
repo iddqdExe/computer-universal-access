@@ -101,10 +101,11 @@ def test_second_instance_is_observer(tmp_path):
             p.wait(timeout=5)
 
 
-def _start_fake_server(tmp_path):
+def _start_fake_server(tmp_path, **extra_env):
     trace = tmp_path / "trace"
     env = {**os.environ, "CUA_BACKEND": "fake", "CUA_FAKE_TRACE": str(trace),
-           "CUA_LOG_DIR": str(tmp_path), "CUA_SETTLE_MS": "0", "TMPDIR": str(tmp_path)}
+           "CUA_LOG_DIR": str(tmp_path), "CUA_SETTLE_MS": "0", "TMPDIR": str(tmp_path),
+           **extra_env}
     p = subprocess.Popen([str(SCRIPT)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                          stderr=subprocess.PIPE, env=env)
     q = reader(p)
@@ -159,3 +160,41 @@ def test_a_cancelled_call_stops_at_once_and_the_next_call_works(tmp_path):
     finally:
         if p.poll() is None:
             p.kill()
+
+
+def _hand_back(tmp_path, stdin: bytes, **extra_env):
+    env = {**os.environ, "CUA_BACKEND": "fake", "TMPDIR": str(tmp_path),
+           "CUA_LOG_DIR": str(tmp_path), **extra_env}
+    return subprocess.run([str(SCRIPT), "hand-back"], input=stdin, capture_output=True,
+                          env=env, timeout=15)
+
+
+def test_hand_back_command_is_silent_and_succeeds_on_any_input(tmp_path):
+    for junk in (b"not json", b"", b"[1, 2]", b'{"session_id": "s1"}'):
+        p = _hand_back(tmp_path, junk)
+        assert (p.returncode, p.stdout) == (0, b""), p.stderr
+    marker_dir = tmp_path / "cua-handback"
+    marker_dir.mkdir()
+    (marker_dir / "s1.json").write_text(json.dumps({"host_pid": 1000, "restore_pid": None}))
+    trace = tmp_path / "trace"
+    stop = json.dumps({"session_id": "s1", "hook_event_name": "Stop"}).encode()
+    p = _hand_back(tmp_path, stop, CUA_FAKE_TRACE=str(trace))
+    assert (p.returncode, p.stdout) == (0, b""), p.stderr
+    assert "activate_app 1000" in trace.read_text().splitlines()
+    assert (marker_dir / "s1.json").exists()  # an agent still at work gets its app back
+    prompt = json.dumps({"session_id": "s1", "hook_event_name": "UserPromptSubmit"}).encode()
+    p = _hand_back(tmp_path, prompt)
+    assert (p.returncode, p.stdout) == (0, b""), p.stderr
+    assert not (marker_dir / "s1.json").exists()
+
+
+def test_a_server_started_by_claude_code_marks_its_session(tmp_path):
+    p, q, _ = _start_fake_server(tmp_path, CLAUDE_CODE_SESSION_ID="s1")
+    try:
+        _call(p, 2, "key", {"combo": "a", "screenshot": False})
+        reply = json.loads(read_responses(q, count=1, timeout=15)[0])
+        assert not reply["result"].get("isError"), reply
+        assert (tmp_path / "cua-handback" / "s1.json").exists()
+    finally:
+        p.stdin.close()
+        p.wait(timeout=5)
