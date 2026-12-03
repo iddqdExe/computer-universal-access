@@ -8,7 +8,7 @@ from PIL import Image as PILImage
 
 import cua.server
 from cua.config import Settings
-from cua.core.backend import BackendError, UIElement, Unsupported
+from cua.core.backend import BackendError, UIElement, Unsupported, WindowInfo
 from cua.core.geometry import Rect, fit_size
 from cua.fake import FakeBackend
 from cua.server import INSTRUCTIONS, build_server
@@ -201,6 +201,33 @@ async def test_click_element_does_not_click_blindly_at_an_element_out_of_view(se
         r = await c.call_tool("click_element", {"element_id": "e1", "screenshot": False})
     assert r.is_error and "out of view" in text(r)
     assert not [call for call in fake.calls if call[0] == "mouse_button"]
+
+
+async def test_focus_window_returns_a_screenshot_of_the_window_display(server, fake):
+    on_ext = Rect(EXT_LEFT.bounds.x + 100, EXT_LEFT.bounds.y + 100, 800, 600)
+    fake.windows = [WindowInfo("w7", "Notes", 42, "Ideas", on_ext)]
+    async with Client(server) as c:
+        r = await c.call_tool("focus_window", {"window_id": "w7"})
+    assert text(r) == "Focused."
+    assert r.content[1].text.startswith("display 2 ")
+    assert r.content[2].mime_type == "image/jpeg"
+    assert ("focus_window", "w7") in fake.calls
+
+
+async def test_launch_app_returns_a_screenshot_of_the_front_window_display(server, fake):
+    on_ext = Rect(EXT_LEFT.bounds.x + 100, EXT_LEFT.bounds.y + 100, 800, 600)
+    fake.windows = [WindowInfo("w1", "TextEdit", 5, "Untitled", on_ext),
+                    WindowInfo("w2", "Finder", 6, "Home", Rect(100, 100, 400, 300))]
+    async with Client(server) as c:
+        r = await c.call_tool("launch_app", {"name": "TextEdit"})
+        quiet = await c.call_tool("launch_app", {"name": "TextEdit", "screenshot": False})
+    assert text(r) == "Launched TextEdit."
+    assert r.content[1].text.startswith("display 2 ")
+    assert len(quiet.content) == 1
+
+
+async def test_instructions_say_the_frame_and_icon_are_left_out_of_screenshots():
+    assert "left out of screenshots on purpose" in INSTRUCTIONS
 
 
 async def test_zoom_returns_png(server):

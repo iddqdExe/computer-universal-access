@@ -8,6 +8,7 @@ from AppKit import NSPasteboard, NSPasteboardItem
 
 from cua.macos import windows
 
+from .conftest import call
 from .helpers import TestWindow, display, frontmost_bundle_id, is_running, pump, terminate
 
 pytestmark = pytest.mark.live
@@ -41,6 +42,16 @@ def test_own_windows_are_hidden_from_the_agent(runtime):
 def test_launch_app_returns_once_its_window_is_up(runtime, calculator):
     assert is_running(CALCULATOR)
     assert any(w.app == "Calculator" for w in runtime.backend.list_windows())
+
+
+def test_launch_app_tool_screenshots_the_display_with_the_app(runtime, calculator):
+    r = call(runtime, "launch_app", {"name": "Calculator"})
+    assert not r.is_error, r.content[0].text
+    calc = next(w for w in runtime.backend.list_windows() if w.app == "Calculator")
+    cx, cy = calc.bounds.x + calc.bounds.width / 2, calc.bounds.y + calc.bounds.height / 2
+    on = next(d.index for d in runtime.backend.displays() if d.bounds.contains(cx, cy))
+    assert r.content[1].text.startswith(f"display {on} ")
+    assert r.content[2].mime_type == "image/jpeg"
 
 
 def test_focus_window_brings_another_app_forward(runtime, calculator):

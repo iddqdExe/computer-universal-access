@@ -63,6 +63,8 @@ Action tools return a fresh screenshot unless screenshot=false.
 Menus: while a menu is open, hovering another menu title switches to it,
 and clicking the title of the open menu closes it.
 Nothing can be clicked under a camera notch in the menu bar (list_displays shows where).
+While you act, an orange frame and a menu bar icon show the user you are in control; both are
+left out of screenshots on purpose.
 The user can stop you with a hotkey; then tools fail with "Stopped by the user": ask the user
 before calling resume. Never type passwords or secrets."""
 
@@ -571,19 +573,31 @@ def build_server(
 
     # --- windows, apps, clipboard, accessibility --------------------------------
 
-    @tool(action=True)
-    def focus_window(window_id: str) -> str:
-        """Bring a window (id from list_windows) to the front."""
-        with control.acting(None):
-            backend.focus_window(window_id)
-        return "Focused."
+    def window_display(window_id: str | None) -> int | None:
+        """Index of the display showing a window (None: the frontmost window)."""
+        windows = backend.list_windows()
+        w = next((w for w in windows if window_id is None or w.id == window_id), None)
+        if w is None:
+            return None
+        on = _containing(backend.displays(), w.bounds.x + w.bounds.width / 2,
+                         w.bounds.y + w.bounds.height / 2)
+        return on.index if on else None
 
     @tool(action=True)
-    def launch_app(name: str) -> str:
-        """Launch or activate an application by name or path."""
+    def focus_window(window_id: str, screenshot: bool = True) -> Any:
+        """Bring a window (id from list_windows) to the front."""
+        on = window_display(window_id)
+        with control.acting(on):
+            backend.focus_window(window_id)
+        return rt.done("Focused.", on, screenshot)
+
+    @tool(action=True)
+    def launch_app(name: str, screenshot: bool = True) -> Any:
+        """Launch or activate an application by name or path; the screenshot shows the
+        display of its front window."""
         with control.acting(None):
             backend.launch_app(name)
-        return f"Launched {name}."
+        return rt.done(f"Launched {name}.", window_display(None), screenshot)
 
     @tool(action=True)
     def clipboard_set(text: str) -> str:
