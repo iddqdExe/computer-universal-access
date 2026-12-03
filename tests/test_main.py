@@ -29,7 +29,7 @@ def started(monkeypatch, tmp_path):
     monkeypatch.setenv("CUA_LOG_DIR", str(tmp_path))
     monkeypatch.setattr(entry, "_make_backend", MacLikeFake)
     monkeypatch.setattr(entry, "InstanceLock", StubLock)
-    monkeypatch.setattr(entry.signal, "signal", lambda *a: None)
+    monkeypatch.setattr(entry, "watch_sigterm", lambda on_term: None)
     loops: list[str] = []
     monkeypatch.setattr(entry, "_run_with_appkit", lambda *a: loops.append("appkit"))
     real_build = entry.build_server

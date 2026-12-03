@@ -12,6 +12,7 @@ import signal
 import sys
 import tempfile
 import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +28,27 @@ LOCK_NAME = "computer-universal-access.lock"
 
 def _log(message: str) -> None:
     print(f"cua: {message}", file=sys.stderr, flush=True)
+
+
+def watch_sigterm(on_term: Callable[[], None]) -> None:
+    """Call on_term on SIGTERM even while the main thread sits in a native loop (AppKit).
+
+    Python runs signal handlers on the main thread only between bytecodes, so an idle
+    AppKit loop would postpone them; the C-level handler, though, writes the signal
+    number to the wakeup fd at once, and a thread of ours waits on it. Call from the main
+    thread.
+    """
+    read_fd, write_fd = os.pipe()
+    os.set_blocking(write_fd, False)
+    signal.signal(signal.SIGTERM, lambda signum, frame: on_term())
+    signal.set_wakeup_fd(write_fd)
+
+    def watch() -> None:
+        while data := os.read(read_fd, 64):
+            if signal.SIGTERM in data:
+                on_term()
+
+    threading.Thread(target=watch, name="cua-sigterm", daemon=True).start()
 
 
 def _make_backend() -> Any:
@@ -81,11 +103,11 @@ def main() -> None:
     watchdog = Watchdog(rt.held)
     watchdog.start()
 
-    def on_term(signum: int, frame: Any) -> None:
+    def on_term() -> None:
         rt.held.release_all()
         os._exit(0)
 
-    signal.signal(signal.SIGTERM, on_term)
+    watch_sigterm(on_term)
     try:
         if backend.platform == "darwin" and not observer:  # a viewer needs no icon or hotkey
             _run_with_appkit(server, rt, settings)

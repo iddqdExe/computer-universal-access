@@ -36,7 +36,7 @@ def _release_shift() -> None:
                        Quartz.CGEventCreateKeyboardEvent(src, SHIFT_KEYCODE, False))
 
 
-@pytest.mark.parametrize("ending", ["stdin closed", "SIGTERM"])
+@pytest.mark.parametrize("ending", ["stdin closed", "SIGTERM", "SIGTERM after idle"])
 def test_shift_held_by_the_server_is_released_when_it_exits(tmp_path, ending):
     assert not _shift_down(), "Shift is already down; release it and rerun"
     env = {**os.environ, "CUA_LOG_DIR": str(tmp_path), "CUA_SETTLE_MS": "0",
@@ -51,7 +51,9 @@ def test_shift_held_by_the_server_is_released_when_it_exits(tmp_path, ending):
         res = json.loads(read_responses(q, count=1, timeout=15)[0])["result"]
         assert not res.get("isError"), res
         assert _wait_for(_shift_down, 1.0), "the server's key_down did not reach the system"
-        if ending == "SIGTERM":
+        if ending == "SIGTERM after idle":
+            time.sleep(2.5)  # past the overlay's hide timer: nothing else wakes AppKit
+        if ending.startswith("SIGTERM"):
             p.send_signal(signal.SIGTERM)
         else:
             p.stdin.close()
