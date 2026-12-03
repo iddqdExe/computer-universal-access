@@ -38,6 +38,10 @@ class Rect:
         bottom = min(self.y + self.height, other.y + other.height)
         return Rect(left, top, max(0.0, right - left), max(0.0, bottom - top))
 
+    def overlaps(self, other: Rect) -> bool:
+        o = self.intersection(other)
+        return o.width > 0 and o.height > 0
+
     def union(self, other: Rect) -> Rect:
         left = min(self.x, other.x)
         top = min(self.y, other.y)
@@ -151,7 +155,7 @@ def space_for_frame(
     """
     if region.width <= 0 or region.height <= 0:
         raise CoordinateError("A window or region needs a positive width and height.")
-    touched = [d for d in displays if _overlap_area(region, d.bounds) > 0]
+    touched = [d for d in displays if region.overlaps(d.bounds)]
     if not touched:
         home_display(region, [])  # raises the "not on any display" error
     box = touched[0].bounds

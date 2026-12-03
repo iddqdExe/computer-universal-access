@@ -18,7 +18,7 @@ from .config import Settings
 from .core.actionlog import ActionLog
 from .core.actions import Actions
 from .core.awake import KeepAwake
-from .core.backend import Backend, BackendError, UIElement, Unsupported
+from .core.backend import Backend, BackendError, UIElement, Unsupported, WindowInfo
 from .core.control import CallScope, Control, Interrupted, Stopped
 from .core.geometry import (
     CoordinateError,
@@ -62,6 +62,7 @@ NO_DISPLAY_MESSAGE = ("No display is active: it may be asleep or the screen lock
                       "to wake or unlock it, then retry.")
 STILL_WAIT_S = 1.5  # longest an action screenshot waits for animations to end
 STILL_SPAN_S = 0.3  # the screen must stay unchanged this long: a change may start late
+MAX_PNG_BYTES = 2_000_000  # larger detail="high" images go out as a fine JPEG instead
 STILL_GAP_S = 0.05  # pause between those captures, so fast captures do not spin a core
 
 INSTRUCTIONS = """\
@@ -113,9 +114,18 @@ def _under_notch(displays: list[Display], gx: float, gy: float) -> bool:
     return d is not None and d.notch is not None and d.notch.contains(gx, gy)
 
 
-def _overlaps(a: Rect, b: Rect) -> bool:
-    o = a.intersection(b)
-    return o.width > 0 and o.height > 0
+def _covered_note(win: WindowInfo, above: list[WindowInfo], displays: list[Display]) -> str:
+    """Which windows above cover the on-screen part of `win`, and whether all of it."""
+    visible = [win.bounds.intersection(d.bounds) for d in displays
+               if win.bounds.overlaps(d.bounds)]
+    over = [o for o in above if any(o.bounds.overlaps(v) for v in visible)]
+    if not over:
+        return ""
+    samples = [(v.x + v.width * (i + 0.5) / 16, v.y + v.height * (j + 0.5) / 16)
+               for v in visible for i in range(16) for j in range(16)]
+    full = all(any(o.bounds.contains(x, y) for o in over) for x, y in samples)
+    names = ", ".join(f'{o.app} "{o.title}"' for o in over)
+    return f"; {'covered' if full else 'partly covered'} by {names}"
 
 
 @dataclass
@@ -240,6 +250,9 @@ class Runtime:
         ds = self.active_displays()
         fp = layout_fingerprint(ds)
         target: Target = display if display is not None else self.default_target()
+        note = ""
+        if display is None and isinstance(target, int) and all(d.index != target for d in ds):
+            note, target = f"; display {target} is no longer connected", 1
         wanted = ds if target == "all" else [self._display(ds, target)]
         if frames is None or [d for d, _ in frames] != wanted:
             frames = self.frames(target)
@@ -254,29 +267,34 @@ class Runtime:
             label = f'display {d.index} "{d.name}"'
         self.last_space[target] = space
         self.last_target = target
-        text = f"{label}, image {space.image_width}x{space.image_height}, {self._cursor(space)}"
+        text = (f"{label}, image {space.image_width}x{space.image_height}, "
+                f"{self._cursor(space)}{note}")
         return [text, Image(data=encode_jpeg(img), format="jpeg")]
 
     def shot_frame(
-        self, region: Rect, detail: Detail, label: Callable[[int], str], note: str = "",
-        base: Target | None = None,
+        self, region: Rect, detail: Detail,
+        describe: Callable[[int, ImageSpace], tuple[str, str]], base: Target | None = None,
     ) -> list[Any]:
-        """Screenshot a window or region (global points); label gets its display index.
-        base: the screenshot the region was given in (None for a window)."""
+        """Screenshot a window or region (global points). describe(home display, space) gives
+        the caption's label and note; base: the screenshot a region was given in."""
         ds = self.active_displays()
         fp = layout_fingerprint(ds)
         space = space_for_frame(region, ds, fp, detail)
         home = home_display(space.region, ds).index
-        touched = [d for d in ds if _overlaps(space.region, d.bounds)]
+        touched = [d for d in ds if space.region.overlaps(d.bounds)]
         img = composite([(d, self.backend.capture(d)) for d in touched], space)
         self.last_space["frame"] = space
         self.last_target = "frame"
         self.frame_home = home
         self.frame_base = home if base is None else base
-        text = (f"{label(home)}, image {space.image_width}x{space.image_height}, "
+        label, note = describe(home, space)
+        text = (f"{label}, image {space.image_width}x{space.image_height}, "
                 f"{self._cursor(space)}{note}; actions without display use this image's pixels")
         if detail == "high":  # sharp text matters more than size here
-            return [text, Image(data=encode_png(img), format="png")]
+            png = encode_png(img)
+            if len(png) <= MAX_PNG_BYTES:
+                return [text, Image(data=png, format="png")]
+            return [text, Image(data=encode_jpeg(img, quality=92), format="jpeg")]
         return [text, Image(data=encode_jpeg(img), format="jpeg")]
 
     def _cursor(self, space: ImageSpace) -> str:
@@ -286,12 +304,15 @@ class Runtime:
         cx, cy = space.from_global(gx, gy)
         return f"cursor at ({round(cx)}, {round(cy)})"
 
-    def done(self, message: str, target: SpaceKey | None, screenshot: bool) -> Any:
+    def done(
+        self, message: str, target: SpaceKey | None, screenshot: bool, landed: int | None = None
+    ) -> Any:
+        """landed: the display the action's point is on, for a screenshot after a frame."""
         if not screenshot:
             return message
         time.sleep(self.settings.settle_ms / 1000)
         if target == "frame":  # after an action the screenshot shows the whole display
-            target = self.frame_home or 1
+            target = landed or self.frame_home or 1
         if isinstance(target, int) and target > len(self.backend.displays()):
             target = 1
         resolved: Target = target if target is not None else self.default_target()
@@ -411,7 +432,8 @@ def build_server(
     @tool(action=False)
     def screenshot(
         display: Target | None = None, window: str | int | None = None,
-        region: list[float] | None = None, detail: Detail = "normal",
+        region: Annotated[list[float], Field(min_length=4, max_length=4)] | None = None,
+        detail: Detail = "normal",
     ) -> list[Any]:
         """Screenshot a display (default: the one of your last screenshot, else 1), "all"
         displays, one window (an id from list_windows or an app name) or a region
@@ -434,11 +456,10 @@ def build_server(
         if i is None:
             raise ToolError(f'No window "{window}"; call list_windows for ids and app names.')
         w = windows[i]
-        covers = [f'{o.app} "{o.title}"' for o in windows[:i]
-                  if _overlaps(o.bounds, w.bounds)]
-        note = f"; partly covered by {', '.join(covers)}" if covers else ""
-        return rt.shot_frame(w.bounds, detail,
-                             lambda home: f'window "{w.title}" of {w.app} on display {home}', note)
+        note = _covered_note(w, windows[:i], backend.displays())
+        return rt.shot_frame(
+            w.bounds, detail,
+            lambda home, space: (f'window "{w.title}" of {w.app} on display {home}', note))
 
     def region_shot(display: Target | None, region: list[float], detail: Detail) -> list[Any]:
         if len(region) != 4 or region[2] <= 0 or region[3] <= 0:
@@ -448,17 +469,27 @@ def build_server(
             display = rt.frame_base if rt.last_target == "frame" else rt.default_target()
         base, _ = rt.space(display)
         x, y, w, h = region
-        if x < 0 or y < 0 or x + w > base.image_width or y + h > base.image_height:
-            raise ToolError(f"region is outside the screenshot; it must fit in "
+        x0, y0 = max(0.0, x), max(0.0, y)
+        x1, y1 = min(float(base.image_width), x + w), min(float(base.image_height), y + h)
+        if x1 <= x0 or y1 <= y0:
+            raise ToolError(f"region is outside the screenshot; it must overlap "
                             f"{base.image_width}x{base.image_height}.")
-        gx0, gy0 = base.to_global(x, y)
-        gx1, gy1 = base.to_global(x + w, y + h)
-        label = f"region ({round(x)},{round(y)},{round(w)},{round(h)}) of "
-        return rt.shot_frame(
-            Rect(gx0, gy0, gx1 - gx0, gy1 - gy0), detail,
-            lambda home: label + (f"all displays on display {home}" if base.target == "all"
-                                  else f"display {base.target}"),
-            base=base.target if base.target != "frame" else None)
+        gx0, gy0 = base.to_global(x0, y0)
+        gx1, gy1 = base.to_global(x1, y1)
+
+        def describe(home: int, space: ImageSpace) -> tuple[str, str]:
+            r = space.region  # what was captured: clipped to the image and the screens
+            sx0, sy0 = base.from_global(r.x, r.y)
+            sx1, sy1 = base.from_global(r.x + r.width, r.y + r.height)
+            shown = (sx0, sy0, sx1 - sx0, sy1 - sy0)
+            where = (f"all displays on display {home}" if base.target == "all"
+                     else f"display {base.target}")
+            label = "region ({},{},{},{}) of ".format(*(round(v) for v in shown)) + where
+            clipped = any(abs(a - b) > 0.5 for a, b in zip(shown, region, strict=True))
+            return label, "; clipped to what is on screen" if clipped else ""
+
+        return rt.shot_frame(Rect(gx0, gy0, gx1 - gx0, gy1 - gy0), detail, describe,
+                             base=base.target if base.target != "frame" else None)
 
     @tool(action=False)
     def cursor_position() -> str:
@@ -532,7 +563,7 @@ def build_server(
         gx, gy, target, on = rt.point(x, y, display)
         with control.acting(on):
             act.move(gx, gy, duration_ms)
-        return rt.done("Moved.", target, screenshot)
+        return rt.done("Moved.", target, screenshot, on)
 
     @tool(action=True)
     def click(
@@ -550,7 +581,7 @@ def build_server(
             gx, gy, target, on = rt.point(x, y, display, press=True)
         with control.acting(on):
             act.click(gx, gy, button, count, mods)
-        return rt.done("Clicked.", target, screenshot)
+        return rt.done("Clicked.", target, screenshot, on)
 
     @tool(action=True)
     def drag(
@@ -559,10 +590,10 @@ def build_server(
     ) -> Any:
         """Press at (x1, y1), move to (x2, y2) and release."""
         gx1, gy1, target, on = rt.point(x1, y1, display, press=True)
-        gx2, gy2, _, _ = rt.point(x2, y2, target)  # a drop there is fine: no menu pushes it
+        gx2, gy2, _, dropped = rt.point(x2, y2, target)  # a drop there is fine: no menu
         with control.acting(on):
             act.drag((gx1, gy1), (gx2, gy2), button, duration_ms)
-        return rt.done("Dragged.", target, screenshot)
+        return rt.done("Dragged.", target, screenshot, dropped)
 
     @tool(action=True)
     def mouse_down(button: Button = "left") -> str:
@@ -598,7 +629,7 @@ def build_server(
         gx, gy, target, on = rt.point(x, y, display)
         with control.acting(on):
             act.scroll(gx, gy, direction, amount, unit, momentum)
-        return rt.done("Scrolled.", target, screenshot)
+        return rt.done("Scrolled.", target, screenshot, on)
 
     # --- keyboard -------------------------------------------------------------
 
@@ -670,7 +701,7 @@ def build_server(
         with control.acting(on):
             act.gesture(kind, gx, gy, 1.0 if amount is None else amount, duration_ms, fingers,
                         direction)
-        return rt.done(f"{kind} done.", target, screenshot)
+        return rt.done(f"{kind} done.", target, screenshot, on)
 
     @tool(action=True)
     def run_sequence(steps: list[dict], screenshot: bool = True) -> Any:
