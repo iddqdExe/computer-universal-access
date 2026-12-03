@@ -57,7 +57,7 @@ def test_stdio_smoke(tmp_path):
         assert all(m["jsonrpc"] == "2.0" for m in msgs)
         by_id = {m["id"]: m for m in msgs}
         assert not by_id[2]["result"].get("isError")
-        assert len(by_id[3]["result"]["tools"]) == 29
+        assert len(by_id[3]["result"]["tools"]) == 28
         p.stdin.close()
         assert p.wait(timeout=5) == 0
     finally:

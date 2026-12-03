@@ -12,12 +12,12 @@ from cua.core.backend import BackendError, UIElement, Unsupported, WindowInfo
 from cua.core.geometry import Rect, fit_size
 from cua.fake import FakeBackend
 from cua.server import INSTRUCTIONS, build_server
-from tests.core.conftest import EXT_LEFT, MAIN
+from tests.core.conftest import EXT_LEFT, EXT_RIGHT, MAIN
 
 pytestmark = pytest.mark.anyio
 
 EXPECTED_TOOL_NAMES = {
-    "check_setup", "list_displays", "screenshot", "zoom", "cursor_position",
+    "check_setup", "list_displays", "screenshot", "cursor_position",
     "mouse_move", "click", "drag", "mouse_down", "mouse_up", "mouse_move_relative",
     "scroll", "type_text", "key", "key_down", "key_up", "gesture", "run_sequence", "wait",
     "list_windows", "focus_window", "launch_app", "clipboard_get", "clipboard_set",
@@ -52,7 +52,7 @@ def text(result):
 async def test_tool_names(server):
     async with Client(server) as c:
         names = {t.name for t in (await c.list_tools()).tools}
-    assert names == EXPECTED_TOOL_NAMES and len(names) == 29
+    assert names == EXPECTED_TOOL_NAMES and len(names) == 28
 
 
 async def test_screenshot_returns_scaled_jpeg(server):
@@ -249,11 +249,80 @@ async def test_out_of_range_timings_are_rejected_before_any_input(server, fake, 
     assert not [call for call in fake.calls if call[0] in inputs]
 
 
-async def test_zoom_returns_png(server):
+async def test_region_screenshot_keeps_the_density_and_takes_clicks(server, fake):
     async with Client(server) as c:
         await c.call_tool("screenshot", {"display": 1})
-        r = await c.call_tool("zoom", {"display": 1, "x": 10, "y": 10, "width": 100, "height": 50})
-    assert not r.is_error and r.content[1].mime_type == "image/png"
+        r = await c.call_tool("screenshot", {"region": [100, 100, 400, 200]})
+        await c.call_tool("click", {"x": 0, "y": 0, "screenshot": False})
+    assert text(r).startswith("region (100,100,400,200) of display 1, image 400x200")
+    press = next(x for x in fake.calls if x[0] == "mouse_button")
+    assert press[3:5] == pytest.approx((100 * 1728 / 1333, 100 * 1117 / 862))
+
+
+async def test_high_detail_region_is_a_sharper_png(server):
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {"display": 1})
+        r = await c.call_tool("screenshot", {"region": [100, 100, 400, 200], "detail": "high"})
+    assert "image 1037x518" in text(r) and r.content[1].mime_type == "image/png"
+
+
+async def test_after_an_action_in_a_frame_the_screenshot_is_the_whole_display(server, runtime):
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {"region": [100, 100, 400, 200]})
+        r = await c.call_tool("click", {"x": 10, "y": 10})
+        plain = await c.call_tool("screenshot", {})
+    assert r.content[1].text.startswith('display 1 "Built-in", image 1333x862')
+    assert runtime.last_target == 1 and text(plain).startswith("display 1 ")
+
+
+async def test_sequence_screenshot_after_a_frame_shows_the_display(server):
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {"region": [100, 100, 400, 200]})
+        r = await c.call_tool("run_sequence", {"steps": [{"action": "screenshot"}],
+                                               "screenshot": False})
+    assert not r.is_error and any('display 1 "Built-in"' in getattr(p, "text", "")
+                                  for p in r.content)
+
+
+async def test_click_in_the_gap_of_a_frame_is_refused(tmp_path):
+    fake = FakeBackend([MAIN, EXT_RIGHT])  # 1117 and 1692 pt tall: a gap under MAIN
+    server, rt = build_server(fake, Settings("ctrl+alt+esc", 30.0, 0, tmp_path))
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {"display": "all"})
+        everything = rt.last_space["all"]
+        x0, y0 = everything.from_global(1600, 1000)  # MAIN's corner and EXT_RIGHT's edge
+        x1, y1 = everything.from_global(2000, 1300)
+        await c.call_tool("screenshot", {"display": "all", "region": [x0, y0, x1 - x0, y1 - y0]})
+        x, y = rt.last_space["frame"].from_global(1700, 1150)  # below MAIN, left of EXT_RIGHT
+        r = await c.call_tool("click", {"x": x, "y": y, "screenshot": False})
+    assert r.is_error and "not on any display" in text(r)
+
+
+async def test_layout_change_after_a_frame_rejects_the_click(server, fake):
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {"region": [100, 100, 400, 200]})
+        fake.set_displays([MAIN])
+        r = await c.call_tool("click", {"x": 10, "y": 10, "screenshot": False})
+    assert r.is_error and "layout changed" in text(r)
+
+
+@pytest.mark.parametrize("args, message", [
+    ({"window": "w1", "display": 1}, "window"),
+    ({"window": "w1", "region": [0, 0, 10, 10]}, "window"),
+    ({"region": [10, 10, 0, 5]}, "region"),
+    ({"region": [10, 10, 5]}, "region"),
+    ({"region": [2000, 10, 10, 10]}, "outside"),
+])
+async def test_bad_screenshot_arguments_are_errors(server, args, message):
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {"display": 1})
+        r = await c.call_tool("screenshot", args)
+    assert r.is_error and message in text(r)
+
+
+async def test_instructions_explain_window_and_region_screenshots():
+    assert 'detail="high"' in INSTRUCTIONS and "zoom" not in INSTRUCTIONS
+    assert "pass display=N" in INSTRUCTIONS
 
 
 async def test_list_displays_text(server):
@@ -367,3 +436,19 @@ async def test_an_action_that_happened_is_not_reported_as_failed_when_its_screen
     assert text(r) == "Typed 5 characters."
     assert "screenshot failed: Screen capture timed out" in r.content[1].text
     assert ("type_unicode", "hello") in fake.calls
+
+
+async def test_indicator_after_a_region_screenshot_marks_its_display(server, runtime):
+    seen = []
+    runtime.control.on_change = lambda state, display: seen.append((state, display))
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {"display": 2, "region": [10, 10, 200, 100]})
+        await c.call_tool("key", {"combo": "a", "screenshot": False})
+        await c.call_tool("type_text", {"text": "b", "screenshot": False})
+    assert [d for s, d in seen if s == "active"] == [2, 2]
+
+
+async def test_region_with_a_non_finite_number_is_an_error(server):
+    async with Client(server) as c:
+        r = await c.call_tool("screenshot", {"display": 1, "region": [float("nan"), 0, 10, 10]})
+    assert r.is_error and "region" in text(r)
