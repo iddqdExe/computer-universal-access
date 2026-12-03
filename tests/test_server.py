@@ -1,0 +1,190 @@
+import io
+
+import pytest
+from mcp.client import Client
+from PIL import Image as PILImage
+
+from cua.config import Settings
+from cua.core.backend import BackendError, UIElement
+from cua.core.geometry import Rect, fit_size
+from cua.fake import FakeBackend
+from cua.server import build_server
+from tests.core.conftest import EXT_LEFT, MAIN
+
+pytestmark = pytest.mark.anyio
+
+EXPECTED_TOOL_NAMES = {
+    "check_setup", "list_displays", "screenshot", "zoom", "cursor_position",
+    "mouse_move", "click", "drag", "mouse_down", "mouse_up", "mouse_move_relative",
+    "scroll", "type_text", "key", "key_down", "key_up", "gesture", "run_sequence", "wait",
+    "list_windows", "focus_window", "launch_app", "clipboard_get", "clipboard_set",
+    "ui_tree", "click_element", "focus_element", "release_all", "resume",
+}
+
+
+@pytest.fixture
+def fake():
+    return FakeBackend([MAIN, EXT_LEFT])
+
+
+@pytest.fixture
+def built(fake, tmp_path):
+    return build_server(fake, Settings("ctrl+alt+esc", 30.0, 0, tmp_path))
+
+
+@pytest.fixture
+def server(built):
+    return built[0]
+
+
+@pytest.fixture
+def runtime(built):
+    return built[1]
+
+
+def text(result):
+    return result.content[0].text
+
+
+async def test_tool_names(server):
+    async with Client(server) as c:
+        names = {t.name for t in (await c.list_tools()).tools}
+    assert names == EXPECTED_TOOL_NAMES and len(names) == 29
+
+
+async def test_screenshot_returns_scaled_jpeg(server):
+    async with Client(server) as c:
+        shot = await c.call_tool("screenshot", {"display": 2})
+    w, h = fit_size(6016, 3384)
+    assert f"image {w}x{h}" in text(shot)
+    img = PILImage.open(io.BytesIO(__import__("base64").b64decode(shot.content[1].data)))
+    assert img.size == (w, h) and img.format == "JPEG"
+
+
+async def test_screenshot_then_click_maps_to_global(server, fake):
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {"display": 2})
+        w, h = fit_size(6016, 3384)
+        r = await c.call_tool("click", {"x": w / 2, "y": h / 2, "screenshot": False})
+    assert not r.is_error
+    downs = [x for x in fake.calls if x[0] == "mouse_button" and x[2]]
+    assert (round(downs[0][3]), round(downs[0][4])) == (-1504, 346)
+
+
+async def test_action_returns_screenshot_by_default(server):
+    async with Client(server) as c:
+        r = await c.call_tool("key", {"combo": "cmd+a"})
+    assert [type(x).__name__ for x in r.content] == ["TextContent", "TextContent", "ImageContent"]
+
+
+async def test_layout_change_rejects_click(server, fake):
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {"display": 2})
+        fake.set_displays([MAIN])
+        r = await c.call_tool("click", {"x": 10, "y": 10})
+    assert r.is_error and "take a new screenshot" in text(r)
+    assert not [x for x in fake.calls if x[0] == "mouse_button"]
+
+
+async def test_point_outside_image_is_error(server):
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {"display": 1})
+        r = await c.call_tool("click", {"x": 99999, "y": 1})
+    assert r.is_error and "outside the image" in text(r)
+
+
+async def test_observer_mode_blocks_actions(fake, tmp_path):
+    server, _ = build_server(fake, Settings("ctrl+alt+esc", 30.0, 0, tmp_path), observer=True)
+    async with Client(server) as c:
+        assert not (await c.call_tool("screenshot", {})).is_error
+        r = await c.call_tool("key", {"combo": "a"})
+    assert r.is_error and "Another Claude Code session" in text(r)
+
+
+async def test_stopped_message_and_resume(server, runtime):
+    runtime.control.stop("hotkey")
+    async with Client(server) as c:
+        r = await c.call_tool("key", {"combo": "a", "screenshot": False})
+        assert r.is_error and "Ask the user before calling resume" in text(r)
+        await c.call_tool("resume", {})
+        assert not (await c.call_tool("key", {"combo": "a", "screenshot": False})).is_error
+
+
+async def test_typed_text_not_logged(server, tmp_path):
+    async with Client(server) as c:
+        await c.call_tool("type_text", {"text": "my-secret", "screenshot": False})
+    assert "my-secret" not in (tmp_path / "actions.log").read_text(encoding="utf-8")
+
+
+async def test_run_sequence_maps_points_and_returns_step_shots(server, fake):
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {"display": 1})
+        r = await c.call_tool("run_sequence", {"screenshot": False, "steps": [
+            {"action": "click", "x": 0, "y": 0},
+            {"action": "wait", "ms": 1},
+            {"action": "key", "combo": "enter"},
+            {"action": "screenshot", "display": 2},
+        ]})
+    assert not r.is_error
+    assert [type(x).__name__ for x in r.content] == ["TextContent", "TextContent", "ImageContent"]
+    assert ("mouse_button", "left", True, 0, 0, 1) in fake.calls
+    assert ("key", "enter", True) in fake.calls
+
+
+async def test_run_sequence_invalid_step(server):
+    async with Client(server) as c:
+        r = await c.call_tool("run_sequence", {"steps": [{"action": "teleport"}]})
+    assert r.is_error and "step 0" in text(r)
+
+
+async def test_system_gesture_uses_hotkey(server, fake):
+    async with Client(server) as c:
+        await c.call_tool("gesture", {"kind": "mission_control", "screenshot": False})
+    assert [x[1:] for x in fake.calls if x[0] == "key"] == [
+        ("ctrl", True), ("up", True), ("up", False), ("ctrl", False)]
+
+
+async def test_click_element_falls_back_to_center(server, fake):
+    fake.elements = [UIElement("e1", "AXButton", "OK", "", True, False, Rect(100, 100, 50, 20))]
+
+    def broken(element_id):
+        raise BackendError("press not supported")
+
+    fake.ui_press = broken
+    async with Client(server) as c:
+        tree = await c.call_tool("ui_tree", {})
+        assert 'e1 AXButton "OK"' in text(tree)
+        r = await c.call_tool("click_element", {"element_id": "e1", "screenshot": False})
+    assert not r.is_error
+    assert ("mouse_button", "left", True, 125, 110, 1) in fake.calls
+
+
+async def test_zoom_returns_png(server):
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {"display": 1})
+        r = await c.call_tool("zoom", {"display": 1, "x": 10, "y": 10, "width": 100, "height": 50})
+    assert not r.is_error and r.content[1].mime_type == "image/png"
+
+
+async def test_list_displays_text(server):
+    async with Client(server) as c:
+        r = await c.call_tool("list_displays", {})
+    lines = text(r).splitlines()
+    assert lines[0].startswith('1: "Built-in" 3456x2234px') and "primary" in lines[0]
+    assert lines[1].startswith('2: "Ext" 6016x3384px, origin (-3008,-500)')
+
+
+async def test_check_setup_opens_missing_settings(server, fake):
+    fake.granted["screen_recording"] = False
+    async with Client(server) as c:
+        r = await c.call_tool("check_setup", {})
+    assert "screen_recording: missing" in text(r)
+    assert ("open_permission_settings", "screen_recording") in fake.calls
+
+
+async def test_held_key_released_by_release_all(server, runtime):
+    async with Client(server) as c:
+        await c.call_tool("key_down", {"combo": "shift"})
+        assert runtime.held.held() == ["key:shift"]
+        r = await c.call_tool("release_all", {})
+    assert "key:shift" in text(r) and runtime.held.held() == []

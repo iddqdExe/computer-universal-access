@@ -40,3 +40,16 @@ def test_release_single_and_repress_replaces():
     r.press("key", "a", lambda: calls.append(2))
     assert r.release("key", "a") and calls == [2]
     assert not r.release("key", "a")
+
+
+def test_busy_suspends_idle_release():
+    t = [0.0]
+    r = HeldRegistry(30, clock=lambda: t[0])
+    r.press("key", "w", lambda: None)
+    with r.busy():
+        t[0] = 45.0
+        assert r.tick() == []
+    t[0] = 74.0  # busy exit counts as activity
+    assert r.tick() == []
+    t[0] = 76.0
+    assert r.tick() == ["key:w"]

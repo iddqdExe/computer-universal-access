@@ -11,7 +11,8 @@ from __future__ import annotations
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 
@@ -30,6 +31,7 @@ class HeldRegistry:
         self._lock = threading.Lock()
         self._entries: dict[str, _Entry] = {}
         self._last_touch = clock()
+        self._busy = 0
 
     def press(
         self,
@@ -54,10 +56,23 @@ class HeldRegistry:
         with self._lock:
             self._last_touch = self._clock()
 
+    @contextmanager
+    def busy(self) -> Iterator[None]:
+        """While a tool call runs, idle release is suspended (a long sequence is activity)."""
+        with self._lock:
+            self._busy += 1
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._busy -= 1
+                self._last_touch = self._clock()
+
     def tick(self) -> list[str]:
         now = self._clock()
         with self._lock:
-            if self._entries and now - self._last_touch >= self._idle_timeout_s:
+            idle = self._busy == 0 and now - self._last_touch >= self._idle_timeout_s
+            if self._entries and idle:
                 due = list(self._entries)
             else:
                 due = [k for k, e in self._entries.items() if e.expires_at is not None
