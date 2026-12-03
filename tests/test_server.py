@@ -395,7 +395,43 @@ async def test_action_screenshot_waits_for_the_screen_to_stop_changing(tmp_path)
         r = await c.call_tool("mouse_move", {"x": 10, "y": 10})
     img = PILImage.open(io.BytesIO(base64.b64decode(r.content[2].data)))
     assert abs(img.getpixel((5, 5))[1] - 200) <= 6  # the settled frame, not a mid-animation one
-    assert fake.captures == 5  # 4 changing frames, then one repeat proves it settled
+    assert fake.captures >= 5  # 4 changing frames, then repeats for STILL_SPAN_S
+
+
+class LateFake(FakeBackend):
+    """The screen stays the same for `delay_s` after the mouse moves, then changes once."""
+
+    def __init__(self, delay_s: float):
+        super().__init__([MAIN])
+        self.delay_s = delay_s
+        self.moved_at: float | None = None
+
+    def mouse_move(self, gx, gy, drag_button=None):
+        super().mouse_move(gx, gy, drag_button)
+        self.moved_at = time.monotonic()
+
+    def capture(self, display):
+        late = self.moved_at is not None and time.monotonic() - self.moved_at >= self.delay_s
+        return PILImage.new("RGB", display.pixel_size, (0, 200 if late else 0, 0))
+
+
+async def test_settling_pauses_between_captures(tmp_path):
+    fake = AnimatedFake(moving=0)  # still from the start
+    server, _ = build_server(fake, Settings("ctrl+alt+esc", 30.0, 0, tmp_path))
+    async with Client(server) as c:
+        r = await c.call_tool("mouse_move", {"x": 10, "y": 10})
+    assert not r.is_error and fake.captures <= 12  # not a capture loop for STILL_SPAN_S
+
+
+async def test_action_screenshot_catches_a_change_that_starts_late(tmp_path):
+    import base64
+
+    fake = LateFake(delay_s=0.2)
+    server, _ = build_server(fake, Settings("ctrl+alt+esc", 30.0, 0, tmp_path))
+    async with Client(server) as c:
+        r = await c.call_tool("mouse_move", {"x": 10, "y": 10})
+    img = PILImage.open(io.BytesIO(base64.b64decode(r.content[2].data)))
+    assert abs(img.getpixel((5, 5))[1] - 200) <= 6  # after the change, not before it
 
 
 async def test_action_screenshot_gives_up_waiting_on_a_screen_that_never_settles(
@@ -541,3 +577,89 @@ async def test_any_tool_call_keeps_the_computer_awake(server, fake):
         await c.call_tool("cursor_position", {})
         r = await c.call_tool("screenshot", {"display": 9})
     assert r.is_error and fake.awake == [True]
+
+
+NOTCHED = dataclasses.replace(MAIN, notch=Rect(772, 0, 184, 33))
+UNDER_NOTCH = (666, 10)  # screenshot pixels: global (864, 13), the middle of the notch
+
+
+@pytest.fixture
+def notched(tmp_path):
+    fake = FakeBackend([NOTCHED])
+    server, _ = build_server(fake, Settings("ctrl+alt+esc", 30.0, 0, tmp_path))
+    return server, fake
+
+
+def _presses(fake):
+    return [x for x in fake.calls if x[0] == "mouse_button"]
+
+
+@pytest.mark.parametrize("tool,args", [
+    ("click", {"x": UNDER_NOTCH[0], "y": UNDER_NOTCH[1]}),
+    ("drag", {"x1": UNDER_NOTCH[0], "y1": UNDER_NOTCH[1], "x2": 100, "y2": 100}),
+    ("run_sequence", {"steps": [{"action": "click", "x": UNDER_NOTCH[0], "y": UNDER_NOTCH[1]}]}),
+    ("run_sequence", {"steps": [{"action": "move", "x": UNDER_NOTCH[0], "y": UNDER_NOTCH[1]},
+                                {"action": "mouse_down"}, {"action": "mouse_up"}]}),
+])
+async def test_pressing_under_the_camera_notch_is_refused(notched, tool, args):
+    server, fake = notched
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {"display": 1})
+        r = await c.call_tool(tool, {**args, "screenshot": False})
+    assert r.is_error and "camera notch" in text(r) and not _presses(fake)
+
+
+@pytest.mark.parametrize("tool", ["click", "mouse_down"])
+async def test_pressing_with_the_cursor_under_the_notch_is_refused(notched, tool):
+    server, fake = notched
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {"display": 1})
+        moved = await c.call_tool("mouse_move", {"x": UNDER_NOTCH[0], "y": UNDER_NOTCH[1],
+                                                 "screenshot": False})
+        r = await c.call_tool(tool, {"screenshot": False} if tool == "click" else {})
+    assert not moved.is_error  # pointing there is harmless
+    assert r.is_error and "camera notch" in text(r) and not _presses(fake)
+
+
+async def test_a_drag_may_end_under_the_notch(notched):
+    """Dropping at the top edge (a window to fill the screen) is fine: no menu pushes it."""
+    server, fake = notched
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {"display": 1})
+        r = await c.call_tool("drag", {"x1": 600, "y1": 400, "x2": UNDER_NOTCH[0],
+                                       "y2": UNDER_NOTCH[1], "screenshot": False})
+    assert not r.is_error and _presses(fake)
+
+
+async def test_clicking_beside_the_notch_works(notched):
+    server, fake = notched
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {"display": 1})
+        r = await c.call_tool("click", {"x": 760, "y": 10, "screenshot": False})
+    assert not r.is_error and _presses(fake)
+
+
+async def test_click_element_never_falls_back_to_a_click_under_the_notch(notched):
+    server, fake = notched
+    fake.elements = [UIElement("e1", "AXMenuBarItem", "Wi-Fi", "", True, False,
+                               Rect(850, 2, 28, 24))]
+
+    def broken(element_id):
+        raise Unsupported("press not supported")
+
+    fake.ui_press = broken
+    async with Client(server) as c:
+        await c.call_tool("ui_tree", {})
+        r = await c.call_tool("click_element", {"element_id": "e1", "screenshot": False})
+    assert r.is_error and "camera notch" in text(r) and not _presses(fake)
+
+
+@pytest.mark.parametrize("tool,args", [
+    ("screenshot", {}), ("screenshot", {"display": "all"}),
+    ("screenshot", {"region": [0, 0, 10, 10]}), ("click", {"x": 1, "y": 1}),
+])
+async def test_without_an_active_display_tools_say_it_may_be_asleep(server, fake, tool, args):
+    fake.set_displays([])
+    async with Client(server) as c:
+        r = await c.call_tool(tool, args)
+    assert r.is_error and "No display is active" in text(r)

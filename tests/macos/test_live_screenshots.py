@@ -10,7 +10,7 @@ from PIL import Image, ImageChops, ImageStat
 from cua.core.imaging import screen_still
 
 from .conftest import call
-from .target_app import ANIMATE_TITLE
+from .target_app import ANIMATE_TITLE, DELAY_TITLE
 
 pytestmark = pytest.mark.live
 
@@ -78,3 +78,17 @@ def test_window_screenshot_shows_what_the_display_shows_there(runtime, target):
     match = _difference(frame_img, same)
     assert match < 6  # about 2.5 measured; 4 px off is about 14
     assert _difference(frame_img, shifted.resize(frame_img.size)) > match + 20
+
+
+def test_action_screenshot_shows_a_change_that_starts_late(runtime, target):
+    runtime.settings = dataclasses.replace(runtime.settings, settle_ms=250)  # the default
+    r = call(runtime, "ui_tree", {})
+    assert not r.is_error, r.content[0].text
+    line = next(ln for ln in r.content[0].text.splitlines()
+                if f'AXButton "{DELAY_TITLE}"' in ln)
+    r = call(runtime, "click_element", {"element_id": line.split()[0]})
+    assert not r.is_error, r.content[0].text
+    assert target.next_line(3) == "scheduled"
+    assert target.next_line(0.1) == "changed"  # before the tool answered
+    fresh = call(runtime, "screenshot", {})
+    assert screen_still(_image(r.content[2]), _image(fresh.content[1]))

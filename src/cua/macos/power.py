@@ -13,6 +13,7 @@ from ..core.backend import BackendError
 ASSERTION_NAME = "Claude computer control"
 _KINDS = ("PreventUserIdleSystemSleep", "PreventUserIdleDisplaySleep")
 _LEVEL_ON = 255
+_USER_ACTIVE_LOCAL = 0  # kIOPMUserActiveLocal
 _UTF8 = 0x08000100
 
 _iokit = ctypes.cdll.LoadLibrary(ctypes.util.find_library("IOKit"))
@@ -22,6 +23,9 @@ _cf.CFStringCreateWithCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctyp
 _iokit.IOPMAssertionCreateWithName.restype = ctypes.c_int32
 _iokit.IOPMAssertionCreateWithName.argtypes = [
     ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+_iokit.IOPMAssertionDeclareUserActivity.restype = ctypes.c_int32
+_iokit.IOPMAssertionDeclareUserActivity.argtypes = [
+    ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32)]
 _iokit.IOPMAssertionRelease.restype = ctypes.c_int32
 _iokit.IOPMAssertionRelease.argtypes = [ctypes.c_uint32]
 
@@ -39,16 +43,28 @@ class SleepBlocker:
         self._ids: dict[str, int] = {}
 
     def set(self, on: bool) -> None:
-        if on:
-            for kind in _KINDS:
-                if kind not in self._ids:
+        """All or nothing: a failed start holds no assertion."""
+        if not on:
+            self._release()
+        elif not self._ids:
+            try:
+                for kind in _KINDS:
                     aid = ctypes.c_uint32()
                     rc = _iokit.IOPMAssertionCreateWithName(
                         _KIND_REFS[kind], _LEVEL_ON, _NAME, ctypes.byref(aid))
                     if rc != 0:
-                        raise BackendError(f"Could not keep the Mac awake ({kind}: {rc:#x}).")
+                        raise BackendError(
+                            f"Could not keep the Mac awake ({kind}: {rc & 0xFFFFFFFF:#x}).")
                     self._ids[kind] = aid.value
-        else:
-            while self._ids:
-                _, aid = self._ids.popitem()
-                _iokit.IOPMAssertionRelease(aid)
+            except BackendError:
+                self._release()
+                raise
+            aid = ctypes.c_uint32()  # turns on a display that already sleeps
+            if _iokit.IOPMAssertionDeclareUserActivity(
+                    _NAME, _USER_ACTIVE_LOCAL, ctypes.byref(aid)) == 0:
+                self._ids["UserIsActive"] = aid.value
+
+    def _release(self) -> None:
+        while self._ids:
+            _, aid = self._ids.popitem()
+            _iokit.IOPMAssertionRelease(aid)

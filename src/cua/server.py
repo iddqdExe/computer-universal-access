@@ -56,7 +56,13 @@ OBSERVER_MESSAGE = (
 )
 LAYOUT_CHANGED = "Display layout changed since the last screenshot; take a new screenshot."
 OUT_OF_VIEW = "out of view (scroll to it)"
+# macOS pushes the cursor out from under the notch, so a press there lands beside it.
+NOTCH_MESSAGE = "is under the camera notch in the menu bar; nothing there can be clicked"
+NO_DISPLAY_MESSAGE = ("No display is active: it may be asleep or the screen locked. Ask the user "
+                      "to wake or unlock it, then retry.")
 STILL_WAIT_S = 1.5  # longest an action screenshot waits for animations to end
+STILL_SPAN_S = 0.3  # the screen must stay unchanged this long: a change may start late
+STILL_GAP_S = 0.05  # pause between those captures, so fast captures do not spin a core
 
 INSTRUCTIONS = """\
 Controls this computer like a person: sees every display, moves the mouse, types, scrolls,
@@ -102,6 +108,11 @@ def _containing(displays: list[Display], gx: float, gy: float) -> Display | None
     return next((d for d in displays if d.bounds.contains(gx, gy)), None)
 
 
+def _under_notch(displays: list[Display], gx: float, gy: float) -> bool:
+    d = _containing(displays, gx, gy)
+    return d is not None and d.notch is not None and d.notch.contains(gx, gy)
+
+
 def _overlaps(a: Rect, b: Rect) -> bool:
     o = a.intersection(b)
     return o.width > 0 and o.height > 0
@@ -144,8 +155,14 @@ class Runtime:
             return self.frame_home
         return self.last_target if isinstance(self.last_target, int) else None
 
-    def space(self, display: SpaceKey | None) -> tuple[ImageSpace, list[Display]]:
+    def active_displays(self) -> list[Display]:
         ds = self.backend.displays()
+        if not ds:  # macOS lists no display while it sleeps
+            raise ToolError(NO_DISPLAY_MESSAGE)
+        return ds
+
+    def space(self, display: SpaceKey | None) -> tuple[ImageSpace, list[Display]]:
+        ds = self.active_displays()
         fp = layout_fingerprint(ds)
         target = display if display is not None else (self.last_target or 1)
         cached = self.last_space.get(target)
@@ -158,17 +175,23 @@ class Runtime:
         return space_for_display(self._display(ds, target), fp), ds
 
     def point(
-        self, x: float, y: float, display: SpaceKey | None
+        self, x: float, y: float, display: SpaceKey | None, press: bool = False
     ) -> tuple[float, float, SpaceKey, int]:
-        """Global point, the space target used, and the display index it lands on."""
+        """Global point, the space target used, and the display index it lands on.
+        press: the point will be clicked, so it must not be under a camera notch."""
         space, ds = self.space(display)
         gx, gy = resolve_point(space, x, y, ds)
+        if press and _under_notch(ds, gx, gy):
+            raise ToolError(f"Point ({x:g}, {y:g}) {NOTCH_MESSAGE}")
         on = _containing(ds, gx, gy)
         return gx, gy, space.target, on.index if on else 1
 
-    def cursor_point(self) -> tuple[float, float, int]:
+    def cursor_point(self, press: bool = False) -> tuple[float, float, int]:
         gx, gy = self.backend.cursor()
-        on = _containing(self.backend.displays(), gx, gy)
+        ds = self.backend.displays()
+        if press and _under_notch(ds, gx, gy):
+            raise ToolError(f"The cursor {NOTCH_MESSAGE}; move it first.")
+        on = _containing(ds, gx, gy)
         return gx, gy, on.index if on else 1
 
     def screen_rect(self, rect: Rect, displays: list[Display], fp: str) -> str:
@@ -184,28 +207,37 @@ class Runtime:
 
     def frames(self, target: Target) -> list[tuple[Display, Any]]:
         """Fresh captures of the displays a screenshot of `target` shows."""
-        ds = self.backend.displays()
+        ds = self.active_displays()
         chosen = ds if target == "all" else [self._display(ds, target)]
         return [(d, self.backend.capture(d)) for d in chosen]
 
     def settled_frames(self, target: Target) -> list[tuple[Display, Any]]:
-        """Capture until two frames in a row match, so animations are over; give up after
-        STILL_WAIT_S and use the latest frame."""
-        frames = self.frames(target)
+        """Capture until the screen has not changed for STILL_SPAN_S, however fast captures
+        are, so animations are over and a change that starts a moment late (a window
+        opening) is caught; give up after STILL_WAIT_S and use the latest frame."""
         deadline = time.monotonic() + STILL_WAIT_S
+        since = time.monotonic()
+        still_from = self.frames(target)  # the first frame of the current still stretch
+        frames = still_from
         while time.monotonic() < deadline:
-            latest = self.frames(target)
-            same = [d for d, _ in latest] == [d for d, _ in frames] and all(
-                screen_still(a, b) for (_, a), (_, b) in zip(frames, latest, strict=True))
-            frames = latest
-            if same:
+            try:
+                self.control.sleep(STILL_GAP_S)  # ends early on the stop hotkey or a cancel
+            except (Stopped, Interrupted):
+                break  # the action is done: answer with what was captured
+            now = time.monotonic()
+            frames = self.frames(target)
+            same = [d for d, _ in frames] == [d for d, _ in still_from] and all(
+                screen_still(a, b) for (_, a), (_, b) in zip(still_from, frames, strict=True))
+            if not same:
+                still_from, since = frames, now
+            elif now - since >= STILL_SPAN_S:  # this frame was taken that long after it
                 break
         return frames
 
     def shot(
         self, display: Target | None, frames: list[tuple[Display, Any]] | None = None
     ) -> list[Any]:
-        ds = self.backend.displays()
+        ds = self.active_displays()
         fp = layout_fingerprint(ds)
         target: Target = display if display is not None else self.default_target()
         wanted = ds if target == "all" else [self._display(ds, target)]
@@ -231,7 +263,7 @@ class Runtime:
     ) -> list[Any]:
         """Screenshot a window or region (global points); label gets its display index.
         base: the screenshot the region was given in (None for a window)."""
-        ds = self.backend.displays()
+        ds = self.active_displays()
         fp = layout_fingerprint(ds)
         space = space_for_frame(region, ds, fp, detail)
         home = home_display(space.region, ds).index
@@ -512,10 +544,10 @@ def build_server(
         """Click at a point (or at the cursor). count=2 double-click; modifiers e.g. ["cmd"]."""
         mods = parse_combo("+".join(modifiers)).modifiers if modifiers else ()
         if x is None or y is None:
-            gx, gy, on = rt.cursor_point()
+            gx, gy, on = rt.cursor_point(press=True)
             target: SpaceKey | None = rt.last_target
         else:
-            gx, gy, target, on = rt.point(x, y, display)
+            gx, gy, target, on = rt.point(x, y, display, press=True)
         with control.acting(on):
             act.click(gx, gy, button, count, mods)
         return rt.done("Clicked.", target, screenshot)
@@ -526,8 +558,8 @@ def build_server(
         button: Button = "left", duration_ms: Ms = 300, screenshot: bool = True,
     ) -> Any:
         """Press at (x1, y1), move to (x2, y2) and release."""
-        gx1, gy1, target, on = rt.point(x1, y1, display)
-        gx2, gy2, _, _ = rt.point(x2, y2, target)
+        gx1, gy1, target, on = rt.point(x1, y1, display, press=True)
+        gx2, gy2, _, _ = rt.point(x2, y2, target)  # a drop there is fine: no menu pushes it
         with control.acting(on):
             act.drag((gx1, gy1), (gx2, gy2), button, duration_ms)
         return rt.done("Dragged.", target, screenshot)
@@ -535,7 +567,7 @@ def build_server(
     @tool(action=True)
     def mouse_down(button: Button = "left") -> str:
         """Press and hold a mouse button at the cursor (auto-released after 30 s idle)."""
-        _, _, on = rt.cursor_point()
+        _, _, on = rt.cursor_point(press=True)
         with control.acting(on):
             act.mouse_down(button)
         return f"{button} button down."
@@ -651,7 +683,7 @@ def build_server(
         overlay: int | None = rt.overlay_display()
         for i, s in enumerate(parsed):
             if hasattr(s, "x"):
-                gx, gy, _, on = rt.point(s.x, s.y, s.display)
+                gx, gy, _, on = rt.point(s.x, s.y, s.display, press=s.action == "click")
                 points[i] = (gx, gy)
                 overlay = overlay or on
         index = {id(s): i for i, s in enumerate(parsed)}
@@ -673,6 +705,8 @@ def build_server(
                 case "move":
                     act.move(p[0], p[1], s.duration_ms)
                 case "mouse_down":
+                    if _under_notch(backend.displays(), *backend.cursor()):
+                        raise ToolError(f"The cursor {NOTCH_MESSAGE}; mouse_down was not pressed.")
                     act.mouse_down(s.button)
                 case "mouse_up":
                     act.mouse_up(s.button)
@@ -749,7 +783,11 @@ def build_server(
                         f"{element_id} cannot be pressed through Accessibility and is "
                         f"{OUT_OF_VIEW}; scroll it into view, call ui_tree again and retry."
                     ) from None
-                act.click(el.bounds.x + el.bounds.width / 2, el.bounds.y + el.bounds.height / 2)
+                cx, cy = el.bounds.x + el.bounds.width / 2, el.bounds.y + el.bounds.height / 2
+                if _under_notch(backend.displays(), cx, cy):
+                    raise ToolError(f"{element_id} cannot be pressed through Accessibility and "
+                                    f"{NOTCH_MESSAGE}.") from None
+                act.click(cx, cy)
         return rt.done(f"Pressed {element_id}.", on, screenshot)
 
     @tool(action=True)
