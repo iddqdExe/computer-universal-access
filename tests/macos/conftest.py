@@ -16,6 +16,7 @@ def runtime(tmp_path):
     rt.server = server
     yield rt
     rt.held.release_all()
+    rt.awake.release()
 
 
 @pytest.fixture

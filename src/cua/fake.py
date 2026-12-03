@@ -40,6 +40,7 @@ class FakeBackend:
         self.windows: list[WindowInfo] = []
         self.elements: list[UIElement] = []
         self.clipboard = ""
+        self.awake: list[bool] = []  # keep_awake calls
         self.granted = {"accessibility": True, "screen_recording": True}
         self._cursor = (0.0, 0.0)
         self._trace = os.environ.get("CUA_FAKE_TRACE")
@@ -132,6 +133,9 @@ class FakeBackend:
 
     def ui_focus(self, element_id: str) -> None:
         self._record("ui_focus", element_id)
+
+    def keep_awake(self, on: bool) -> None:
+        self.awake.append(on)
 
     def permissions(self) -> dict[str, bool]:
         return dict(self.granted)

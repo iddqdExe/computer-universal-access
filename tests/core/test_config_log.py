@@ -7,13 +7,15 @@ from cua.core.actionlog import ActionLog
 def test_defaults(tmp_path):
     s = load_settings({"CUA_LOG_DIR": str(tmp_path)})
     assert (s.hotkey, s.idle_release_s, s.settle_ms) == ("ctrl+alt+esc", 30.0, 250)
+    assert s.awake_min == 10.0
     assert s.log_dir == tmp_path
 
 
 def test_env_overrides():
     s = load_settings({"CUA_HOTKEY": "ctrl+shift+f12", "CUA_IDLE_RELEASE_S": "5",
-                       "CUA_SETTLE_MS": "0", "HOME": "/Users/x"})
+                       "CUA_SETTLE_MS": "0", "CUA_AWAKE_MIN": "0", "HOME": "/Users/x"})
     assert (s.hotkey, s.idle_release_s, s.settle_ms) == ("ctrl+shift+f12", 5.0, 0)
+    assert s.awake_min == 0.0
     assert s.log_dir.name in ("computer-universal-access", "logs")
 
 

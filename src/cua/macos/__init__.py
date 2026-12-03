@@ -15,6 +15,7 @@ from . import permissions as _permissions
 from . import windows as _windows
 from .ax import AXTree
 from .input import Input
+from .power import SleepBlocker
 
 
 class MacBackend:
@@ -29,6 +30,7 @@ class MacBackend:
         self.key = self._input.key
         self.type_unicode = self._input.type_unicode
         self.scroll = self._input.scroll
+        self.keep_awake = SleepBlocker().set
 
     def displays(self) -> list[Display]:
         return _displays.list_displays()

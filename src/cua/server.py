@@ -17,6 +17,7 @@ from pydantic import Field
 from .config import Settings
 from .core.actionlog import ActionLog
 from .core.actions import Actions
+from .core.awake import KeepAwake
 from .core.backend import Backend, BackendError, UIElement, Unsupported
 from .core.control import CallScope, Control, Interrupted, Stopped
 from .core.geometry import (
@@ -102,6 +103,7 @@ class Runtime:
     actions: Actions
     log: ActionLog
     observer: bool
+    awake: KeepAwake
     last_space: dict[Target, ImageSpace] = field(default_factory=dict)
     last_target: Target | None = None
     elements: dict[str, UIElement] = field(default_factory=dict)
@@ -219,6 +221,7 @@ class Runtime:
         scope: CallScope | None = None,
     ) -> Any:
         self.held.touch()
+        self.awake.touch()  # the computer stays awake while the agent works
         result: Any = None
         try:
             with self.control.call_scope(scope or CallScope()), self.held.busy():
@@ -238,6 +241,7 @@ class Runtime:
             result = f"ERROR: {exc}"
             raise ToolError(str(exc)) from exc
         finally:
+            self.awake.touch()  # the hold counts from the end of the call
             summary = result if isinstance(result, str) else (
                 result[0] if isinstance(result, list) and result else "ok"
             )
@@ -257,6 +261,7 @@ def build_server(
         actions=Actions(backend, held, control),
         log=ActionLog(settings.log_dir),
         observer=observer,
+        awake=KeepAwake(backend.keep_awake, settings.awake_min * 60),
     )
     server = MCPServer("computer", instructions=INSTRUCTIONS)
     act = rt.actions

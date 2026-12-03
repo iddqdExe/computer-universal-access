@@ -367,3 +367,10 @@ async def test_an_action_that_happened_is_not_reported_as_failed_when_its_screen
     assert text(r) == "Typed 5 characters."
     assert "screenshot failed: Screen capture timed out" in r.content[1].text
     assert ("type_unicode", "hello") in fake.calls
+
+
+async def test_any_tool_call_keeps_the_computer_awake(server, fake):
+    async with Client(server) as c:
+        await c.call_tool("cursor_position", {})
+        r = await c.call_tool("screenshot", {"display": 9})
+    assert r.is_error and fake.awake == [True]

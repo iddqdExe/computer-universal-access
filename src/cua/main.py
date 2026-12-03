@@ -86,6 +86,7 @@ def _run_with_appkit(server: Any, rt: Runtime, settings: Settings) -> None:
             _log(f"server stopped: {exc!r}")
         finally:
             rt.held.release_all()
+            rt.awake.release()
             AppHelper.callAfter(AppHelper.stopEventLoop)
 
     threading.Thread(target=serve, name="cua-mcp", daemon=True).start()
@@ -100,11 +101,12 @@ def main() -> None:
     if observer:
         _log("another session controls this computer; running in view-only mode")
     server, rt = build_server(backend, settings, observer=observer)
-    watchdog = Watchdog(rt.held)
+    watchdog = Watchdog(rt.held.tick, rt.awake.tick)
     watchdog.start()
 
     def on_term() -> None:
         rt.held.release_all()
+        rt.awake.release()
         os._exit(0)
 
     watch_sigterm(on_term)
@@ -115,5 +117,6 @@ def main() -> None:
             server.run()
     finally:
         rt.held.release_all()
+        rt.awake.release()
         watchdog.stop()
         lock.release()

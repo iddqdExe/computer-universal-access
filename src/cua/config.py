@@ -15,6 +15,7 @@ class Settings:
     idle_release_s: float
     settle_ms: int
     log_dir: Path
+    awake_min: float = 10.0  # keep awake this long after a call; 0: off
 
 
 def _default_log_dir(env: Mapping[str, str]) -> Path:
@@ -32,4 +33,5 @@ def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
         idle_release_s=float(env.get("CUA_IDLE_RELEASE_S", "30")),
         settle_ms=int(env.get("CUA_SETTLE_MS", "250")),
         log_dir=Path(log_dir) if log_dir else _default_log_dir(env),
+        awake_min=float(env.get("CUA_AWAKE_MIN", "10")),
     )
