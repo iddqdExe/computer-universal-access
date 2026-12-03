@@ -264,12 +264,14 @@ def build_server(
     def check_setup() -> str:
         """Check OS permissions and setup; opens the settings page for anything missing."""
         lines = []
-        for name, ok in backend.permissions().items():
+        permissions = backend.permissions()
+        for name, ok in permissions.items():
             lines.append(f"{name}: {'granted' if ok else 'missing'}")
             if not ok:
                 backend.open_permission_settings(name)
                 lines.append(f"  opened the settings page for {name}")
-        lines += backend.setup_hints()
+        if not all(permissions.values()):
+            lines += backend.setup_hints()
         lines.append("mode: observer (another session controls this computer)"
                      if rt.observer else "mode: controlling")
         lines.append(f"state: {control.state}; stop hotkey: {settings.hotkey}")

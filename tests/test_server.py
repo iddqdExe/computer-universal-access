@@ -239,6 +239,14 @@ async def test_check_setup_opens_missing_settings(server, fake):
         r = await c.call_tool("check_setup", {})
     assert "screen_recording: missing" in text(r)
     assert ("open_permission_settings", "screen_recording") in fake.calls
+    assert "Fake backend: nothing to set up." in text(r)  # how to grant it
+
+
+async def test_check_setup_gives_no_setup_hints_when_everything_is_granted(server):
+    async with Client(server) as c:
+        r = await c.call_tool("check_setup", {})
+    assert "accessibility: granted" in text(r)
+    assert "nothing to set up" not in text(r)
 
 
 async def test_held_key_released_by_release_all(server, runtime):
