@@ -395,7 +395,35 @@ async def test_action_screenshot_waits_for_the_screen_to_stop_changing(tmp_path)
         r = await c.call_tool("mouse_move", {"x": 10, "y": 10})
     img = PILImage.open(io.BytesIO(base64.b64decode(r.content[2].data)))
     assert abs(img.getpixel((5, 5))[1] - 200) <= 6  # the settled frame, not a mid-animation one
-    assert fake.captures == 5  # 4 changing frames, then one repeat proves it settled
+    assert fake.captures >= 5  # 4 changing frames, then repeats for STILL_SPAN_S
+
+
+class LateFake(FakeBackend):
+    """The screen stays the same for `delay_s` after the mouse moves, then changes once."""
+
+    def __init__(self, delay_s: float):
+        super().__init__([MAIN])
+        self.delay_s = delay_s
+        self.moved_at: float | None = None
+
+    def mouse_move(self, gx, gy, drag_button=None):
+        super().mouse_move(gx, gy, drag_button)
+        self.moved_at = time.monotonic()
+
+    def capture(self, display):
+        late = self.moved_at is not None and time.monotonic() - self.moved_at >= self.delay_s
+        return PILImage.new("RGB", display.pixel_size, (0, 200 if late else 0, 0))
+
+
+async def test_action_screenshot_catches_a_change_that_starts_late(tmp_path):
+    import base64
+
+    fake = LateFake(delay_s=0.2)
+    server, _ = build_server(fake, Settings("ctrl+alt+esc", 30.0, 0, tmp_path))
+    async with Client(server) as c:
+        r = await c.call_tool("mouse_move", {"x": 10, "y": 10})
+    img = PILImage.open(io.BytesIO(base64.b64decode(r.content[2].data)))
+    assert abs(img.getpixel((5, 5))[1] - 200) <= 6  # after the change, not before it
 
 
 async def test_action_screenshot_gives_up_waiting_on_a_screen_that_never_settles(

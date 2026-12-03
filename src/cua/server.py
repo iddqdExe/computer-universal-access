@@ -59,6 +59,7 @@ OUT_OF_VIEW = "out of view (scroll to it)"
 # macOS pushes the cursor out from under the notch, so a press there lands beside it.
 NOTCH_MESSAGE = "is under the camera notch in the menu bar; nothing there can be clicked"
 STILL_WAIT_S = 1.5  # longest an action screenshot waits for animations to end
+STILL_SPAN_S = 0.3  # the screen must stay unchanged this long: a change may start late
 
 INSTRUCTIONS = """\
 Controls this computer like a person: sees every display, moves the mouse, types, scrolls,
@@ -202,16 +203,20 @@ class Runtime:
         return [(d, self.backend.capture(d)) for d in chosen]
 
     def settled_frames(self, target: Target) -> list[tuple[Display, Any]]:
-        """Capture until two frames in a row match, so animations are over; give up after
-        STILL_WAIT_S and use the latest frame."""
-        frames = self.frames(target)
+        """Capture until the screen has not changed for STILL_SPAN_S, however fast captures
+        are, so animations are over and a change that starts a moment late (a window
+        opening) is caught; give up after STILL_WAIT_S and use the latest frame."""
         deadline = time.monotonic() + STILL_WAIT_S
-        while time.monotonic() < deadline:
-            latest = self.frames(target)
-            same = [d for d, _ in latest] == [d for d, _ in frames] and all(
-                screen_still(a, b) for (_, a), (_, b) in zip(frames, latest, strict=True))
-            frames = latest
-            if same:
+        since = time.monotonic()
+        still_from = self.frames(target)  # the first frame of the current still stretch
+        frames = still_from
+        while (now := time.monotonic()) < deadline:
+            frames = self.frames(target)
+            same = [d for d, _ in frames] == [d for d, _ in still_from] and all(
+                screen_still(a, b) for (_, a), (_, b) in zip(still_from, frames, strict=True))
+            if not same:
+                still_from, since = frames, now
+            elif now - since >= STILL_SPAN_S:  # this frame was taken that long after it
                 break
         return frames
 
