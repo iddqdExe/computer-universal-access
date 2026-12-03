@@ -5,7 +5,7 @@ import dataclasses
 import io
 
 import pytest
-from PIL import Image
+from PIL import Image, ImageChops, ImageStat
 
 from cua.core.imaging import screen_still
 
@@ -54,3 +54,27 @@ def test_click_in_window_screenshot_pixels_presses_its_button(runtime, target):
     r = call(runtime, "click", {"x": x, "y": y, "screenshot": False})
     assert not r.is_error, r.content[0].text
     assert target.next_line(3) == "pressed"
+
+
+def _difference(a: Image.Image, b: Image.Image) -> float:
+    """Mean grey-level difference of two pictures of the same place (0-255)."""
+    size = (240, max(1, round(240 * a.height / a.width)))
+    small = [im.convert("L").resize(size, Image.Resampling.BOX) for im in (a, b)]
+    return ImageStat.Stat(ImageChops.difference(*small)).mean[0]
+
+
+def test_window_screenshot_shows_what_the_display_shows_there(runtime, target):
+    r = call(runtime, "screenshot", {"window": _target_window(runtime, target).id})
+    assert not r.is_error, r.content[0].text
+    frame_img, frame = _image(r.content[1]), runtime.last_space["frame"]
+    d = call(runtime, "screenshot", {"display": runtime.frame_home})
+    whole, space = _image(d.content[1]), runtime.last_space[runtime.frame_home]
+    x0, y0 = space.from_global(frame.region.x, frame.region.y)
+    x1, y1 = space.from_global(frame.region.x + frame.region.width,
+                               frame.region.y + frame.region.height)
+    box = (round(x0), round(y0), round(x1), round(y1))
+    same = whole.crop(box).resize(frame_img.size)
+    shifted = whole.crop((box[0] + 60, box[1] + 60, box[2] + 60, box[3] + 60))
+    match = _difference(frame_img, same)
+    assert match < 6  # about 2.5 measured; 4 px off is about 14
+    assert _difference(frame_img, shifted.resize(frame_img.size)) > match + 20
