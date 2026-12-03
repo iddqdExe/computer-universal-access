@@ -1,3 +1,4 @@
+import dataclasses
 import io
 
 import pytest
@@ -8,7 +9,7 @@ from cua.config import Settings
 from cua.core.backend import BackendError, UIElement, Unsupported
 from cua.core.geometry import Rect, fit_size
 from cua.fake import FakeBackend
-from cua.server import build_server
+from cua.server import INSTRUCTIONS, build_server
 from tests.core.conftest import EXT_LEFT, MAIN
 
 pytestmark = pytest.mark.anyio
@@ -187,6 +188,21 @@ async def test_list_displays_text(server):
     lines = text(r).splitlines()
     assert lines[0].startswith('1: "Built-in" 3456x2234px') and "primary" in lines[0]
     assert lines[1].startswith('2: "Ext" 6016x3384px, origin (-3008,-500)')
+
+
+async def test_list_displays_shows_the_camera_notch_in_screenshot_pixels(fake, tmp_path):
+    notched = dataclasses.replace(MAIN, notch=Rect(772, 0, 184, 33))
+    fake.set_displays([notched])
+    server, _ = build_server(fake, Settings("ctrl+alt+esc", 30.0, 0, tmp_path))
+    async with Client(server) as c:
+        r = await c.call_tool("list_displays", {})
+    # screenshots of 1728x1117 pt at scale 2 are 1333x862: x scales by 1333/1728
+    assert "camera notch in the menu bar at x 596-737" in text(r)
+
+
+async def test_instructions_explain_menus_and_the_notch():
+    assert "clicking the title of the open menu closes it" in INSTRUCTIONS
+    assert "camera notch" in INSTRUCTIONS
 
 
 async def test_check_setup_opens_missing_settings(server, fake):

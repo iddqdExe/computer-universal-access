@@ -46,6 +46,7 @@ class Display:
     bounds: Rect
     scale: float
     is_primary: bool
+    notch: Rect | None = None  # camera housing in the menu bar (global coordinates)
 
     @property
     def pixel_size(self) -> tuple[int, int]:

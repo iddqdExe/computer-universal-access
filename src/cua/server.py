@@ -51,12 +51,24 @@ first; actions default to the display of your last screenshot. display="all" is 
 of every monitor in one image; its coordinates work too, but per-display screenshots are
 sharper. Use zoom to read small text; zoom images are for viewing only.
 Action tools return a fresh screenshot unless screenshot=false.
+Menus: while a menu is open, hovering another menu title switches to it,
+and clicking the title of the open menu closes it.
+Nothing can be clicked under a camera notch in the menu bar (list_displays shows where).
 The user can stop you with a hotkey; then tools fail with "Stopped by the user": ask the user
 before calling resume. Never type passwords or secrets."""
 
 
 def _n(v: float) -> int | float:
     return int(v) if float(v).is_integer() else round(v, 1)
+
+
+def _notch_text(d: Display, fingerprint: str) -> str:
+    if d.notch is None:
+        return ""
+    space = space_for_display(d, fingerprint)
+    x0, _ = space.from_global(d.notch.x, d.notch.y)
+    x1, _ = space.from_global(d.notch.x + d.notch.width, d.notch.y)
+    return f", camera notch in the menu bar at x {round(x0)}-{round(x1)} of its screenshots"
 
 
 def _containing(displays: list[Display], gx: float, gy: float) -> Display | None:
@@ -232,13 +244,16 @@ def build_server(
     def list_displays() -> str:
         """List displays: index (primary = 1), name, pixel size, layout origin, scale."""
         lines = []
-        for d in backend.displays():
+        ds = backend.displays()
+        fp = layout_fingerprint(ds)
+        for d in ds:
             pw, ph = d.pixel_size
             b = d.bounds
             lines.append(
                 f'{d.index}: "{d.name}" {pw}x{ph}px, origin ({_n(b.x)},{_n(b.y)}), '
                 f"{_n(b.width)}x{_n(b.height)} logical, scale {d.scale:g}"
                 + (", primary" if d.is_primary else "")
+                + _notch_text(d, fp)
             )
         return "\n".join(lines)
 
