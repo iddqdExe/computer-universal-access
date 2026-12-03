@@ -349,3 +349,21 @@ async def test_plain_screenshot_does_not_wait(tmp_path):
     async with Client(server) as c:
         await c.call_tool("screenshot", {})
     assert fake.captures == 1
+
+
+class NoCapture(FakeBackend):
+    def capture(self, display):
+        raise BackendError("Screen capture timed out; run check_setup.")
+
+
+async def test_an_action_that_happened_is_not_reported_as_failed_when_its_screenshot_fails(
+    tmp_path,
+):
+    fake = NoCapture([MAIN])
+    server, _ = build_server(fake, Settings("ctrl+alt+esc", 30.0, 0, tmp_path))
+    async with Client(server) as c:
+        r = await c.call_tool("type_text", {"text": "hello"})
+    assert not r.is_error
+    assert text(r) == "Typed 5 characters."
+    assert "screenshot failed: Screen capture timed out" in r.content[1].text
+    assert ("type_unicode", "hello") in fake.calls

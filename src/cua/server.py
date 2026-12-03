@@ -207,7 +207,10 @@ class Runtime:
         if isinstance(target, int) and target > len(self.backend.displays()):
             target = 1
         resolved: Target = target if target is not None else (self.last_target or 1)
-        return [message, *self.shot(resolved, self.settled_frames(resolved))]
+        try:
+            return [message, *self.shot(resolved, self.settled_frames(resolved))]
+        except BackendError as exc:  # the action itself already happened: never report it failed
+            return [message, f"screenshot failed: {exc}"]
 
     # --- tool call plumbing ---------------------------------------------------
 
