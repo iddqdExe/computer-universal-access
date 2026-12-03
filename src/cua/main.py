@@ -87,7 +87,7 @@ def main() -> None:
 
     signal.signal(signal.SIGTERM, on_term)
     try:
-        if backend.platform == "darwin":
+        if backend.platform == "darwin" and not observer:  # a viewer needs no icon or hotkey
             _run_with_appkit(server, rt, settings)
         else:
             server.run()
