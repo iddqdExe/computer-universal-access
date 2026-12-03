@@ -64,11 +64,12 @@ Coordinates: x/y are pixels of the screenshot you refer to. Take a screenshot of
 first; actions default to your last screenshot. display="all" is an overview of every monitor
 in one image; its coordinates work too, but per-display screenshots are sharper.
 screenshot can also show one window (window: an id from list_windows or an app name) or a
-region [x, y, width, height] in pixels of a display screenshot; detail="high" gives full
-sharpness for small text. You can click in the pixels of a window or region screenshot.
-Coordinates from ui_tree and list_windows are display-screenshot pixels:
-pass display=N with them.
-Action tools return a fresh screenshot of the whole display unless screenshot=false.
+region [x, y, width, height] in pixels of a display (or "all") screenshot,
+never of a window or region image; detail="high" gives full sharpness for small text.
+After a window or region screenshot, actions without display take that image's pixels; for
+coordinates from a display screenshot, ui_tree, list_windows or cursor_position, pass display=N.
+Action tools return a fresh screenshot of the whole display unless screenshot=false, so the
+next actions take display pixels again.
 Menus: while a menu is open, hovering another menu title switches to it,
 and clicking the title of the open menu closes it.
 Nothing can be clicked under a camera notch in the menu bar (list_displays shows where).
@@ -117,6 +118,7 @@ class Runtime:
     last_space: dict[SpaceKey, ImageSpace] = field(default_factory=dict)
     last_target: SpaceKey | None = None
     frame_home: int | None = None  # display of the last window or region screenshot
+    frame_base: Target | None = None  # screenshot a region of it was taken in (window: home)
     elements: dict[str, UIElement] = field(default_factory=dict)
     action_lock: threading.Lock = field(default_factory=threading.Lock)
 
@@ -222,9 +224,11 @@ class Runtime:
         return [text, Image(data=encode_jpeg(img), format="jpeg")]
 
     def shot_frame(
-        self, region: Rect, detail: Detail, label: Callable[[int], str], note: str = ""
+        self, region: Rect, detail: Detail, label: Callable[[int], str], note: str = "",
+        base: Target | None = None,
     ) -> list[Any]:
-        """Screenshot a window or region (global points); label gets its display index."""
+        """Screenshot a window or region (global points); label gets its display index.
+        base: the screenshot the region was given in (None for a window)."""
         ds = self.backend.displays()
         fp = layout_fingerprint(ds)
         space = space_for_frame(region, ds, fp, detail)
@@ -234,8 +238,9 @@ class Runtime:
         self.last_space["frame"] = space
         self.last_target = "frame"
         self.frame_home = home
+        self.frame_base = home if base is None else base
         text = (f"{label(home)}, image {space.image_width}x{space.image_height}, "
-                f"{self._cursor(space)}{note}")
+                f"{self._cursor(space)}{note}; actions without display use this image's pixels")
         if detail == "high":  # sharp text matters more than size here
             return [text, Image(data=encode_png(img), format="png")]
         return [text, Image(data=encode_jpeg(img), format="jpeg")]
@@ -368,7 +373,7 @@ def build_server(
 
     @tool(action=False)
     def screenshot(
-        display: Target | None = None, window: str | None = None,
+        display: Target | None = None, window: str | int | None = None,
         region: list[float] | None = None, detail: Detail = "normal",
     ) -> list[Any]:
         """Screenshot a display (default: the one of your last screenshot, else 1), "all"
@@ -378,7 +383,7 @@ def build_server(
         if window is not None:
             if display is not None or region is not None:
                 raise ToolError("Pass window alone, without display or region.")
-            return window_shot(window, detail)
+            return window_shot(str(window), detail)
         if region is not None:
             return region_shot(display, region, detail)
         return rt.shot(display)
@@ -402,16 +407,21 @@ def build_server(
         if len(region) != 4 or region[2] <= 0 or region[3] <= 0:
             raise ToolError("region must be [x, y, width, height] with a positive width and "
                             "height.")
-        base, _ = rt.space(display if display is not None else rt.default_target())
+        if display is None:  # the base the last region came from, else the last display
+            display = rt.frame_base if rt.last_target == "frame" else rt.default_target()
+        base, _ = rt.space(display)
         x, y, w, h = region
         if x < 0 or y < 0 or x + w > base.image_width or y + h > base.image_height:
             raise ToolError(f"region is outside the screenshot; it must fit in "
                             f"{base.image_width}x{base.image_height}.")
         gx0, gy0 = base.to_global(x, y)
         gx1, gy1 = base.to_global(x + w, y + h)
-        where = "all displays" if base.target == "all" else f"display {base.target}"
-        label = f"region ({round(x)},{round(y)},{round(w)},{round(h)}) of {where}"
-        return rt.shot_frame(Rect(gx0, gy0, gx1 - gx0, gy1 - gy0), detail, lambda home: label)
+        label = f"region ({round(x)},{round(y)},{round(w)},{round(h)}) of "
+        return rt.shot_frame(
+            Rect(gx0, gy0, gx1 - gx0, gy1 - gy0), detail,
+            lambda home: label + (f"all displays on display {home}" if base.target == "all"
+                                  else f"display {base.target}"),
+            base=base.target if base.target != "frame" else None)
 
     @tool(action=False)
     def cursor_position() -> str:

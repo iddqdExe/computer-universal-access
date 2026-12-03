@@ -494,3 +494,43 @@ async def test_window_off_every_display_is_an_error(server, fake):
     async with Client(server) as c:
         r = await c.call_tool("screenshot", {"window": "w9"})
     assert r.is_error and "not on any display" in text(r)
+
+
+async def test_instructions_say_which_pixels_actions_use_after_a_frame():
+    assert "never of a window or region" in INSTRUCTIONS
+    assert "cursor_position" in INSTRUCTIONS and "display pixels again" in INSTRUCTIONS
+
+
+async def test_frame_captions_say_actions_use_their_pixels(server, fake):
+    fake.windows = [NOTES]
+    async with Client(server) as c:
+        w = await c.call_tool("screenshot", {"window": "w7"})
+        r = await c.call_tool("screenshot", {"display": 1, "region": [10, 10, 100, 100]})
+    for shot in (w, r):
+        assert text(shot).endswith("actions without display use this image's pixels")
+
+
+async def test_a_region_after_a_region_of_all_displays_keeps_that_base(server, runtime):
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {"display": "all"})
+        first = await c.call_tool("screenshot", {"region": [10, 300, 200, 100]})
+        frame = runtime.last_space["frame"].region
+        second = await c.call_tool("screenshot", {"region": [10, 300, 200, 100]})
+    assert runtime.last_space["frame"].region == frame
+    for shot in (first, second):
+        assert text(shot).startswith("region (10,300,200,100) of all displays on display 2,")
+
+
+async def test_a_region_after_a_window_is_in_pixels_of_its_display(server, fake):
+    fake.windows = [NOTES]
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {"window": "w7"})
+        r = await c.call_tool("screenshot", {"region": [100, 100, 400, 200]})
+    assert text(r).startswith("region (100,100,400,200) of display 1, image 400x200")
+
+
+async def test_a_window_id_may_be_sent_as_a_number(server, fake):
+    fake.windows = [dataclasses.replace(NOTES, id="7")]
+    async with Client(server) as c:
+        r = await c.call_tool("screenshot", {"window": 7})
+    assert not r.is_error and text(r).startswith('window "Ideas" of Notes')
