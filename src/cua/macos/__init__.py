@@ -6,12 +6,13 @@ from typing import Any
 
 from PIL import Image
 
-from ..core.backend import GestureKind, GesturePhase, Unsupported
+from ..core.backend import GestureKind, GesturePhase, Unsupported, WindowInfo
 from ..core.geometry import Display
 from . import capture as _capture
 from . import displays as _displays
 from . import gestures as _gestures
 from . import permissions as _permissions
+from . import windows as _windows
 from .input import Input
 
 
@@ -55,6 +56,21 @@ class MacBackend:
 
     def system_gesture_combo(self, name: str) -> str | None:
         return _gestures.SYSTEM_GESTURES.get(name)
+
+    def list_windows(self) -> list[WindowInfo]:
+        return _windows.list_windows()
+
+    def focus_window(self, window_id: str) -> None:
+        _windows.focus_window(window_id)
+
+    def launch_app(self, name: str) -> None:
+        _windows.launch_app(name)
+
+    def clipboard_get(self) -> str:
+        return _windows.clipboard_get()
+
+    def clipboard_set(self, text: str) -> None:
+        _windows.clipboard_set(text)
 
     def permissions(self) -> dict[str, bool]:
         return _permissions.permissions()

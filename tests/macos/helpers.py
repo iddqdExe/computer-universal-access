@@ -7,6 +7,7 @@ and typing only when our text view has keyboard focus, so nothing reaches other 
 from __future__ import annotations
 
 import os
+import time
 
 import objc
 import pytest
@@ -24,6 +25,7 @@ from AppKit import (
     NSMenu,
     NSMenuItem,
     NSObject,
+    NSRunningApplication,
     NSScrollView,
     NSTextView,
     NSView,
@@ -142,7 +144,7 @@ class TestWindow:
     BUTTON_TITLE = "CUA Target"
     WIDTH, HEIGHT = 700, 500
 
-    def __init__(self, display: Display, title: str = "cua-test") -> None:
+    def __init__(self, display: Display, title: str = "cua-test", floating: bool = True) -> None:
         app()
         b = display.bounds
         x = b.x + (b.width - self.WIDTH) / 2
@@ -153,7 +155,8 @@ class TestWindow:
             NSBackingStoreBuffered, False,
         )
         self.window.setTitle_(title)
-        self.window.setLevel_(NSFloatingWindowLevel)
+        if floating:  # above other apps, so test clicks cannot land elsewhere
+            self.window.setLevel_(NSFloatingWindowLevel)
         self.window.setReleasedWhenClosed_(False)
         content = self.window.contentView()
 
@@ -302,12 +305,19 @@ def near(rgb, target, tol: int = 40) -> bool:
     return all(abs(a - b) <= tol for a, b in zip(rgb[:3], target, strict=True))
 
 
+def frontmost_bundle_id() -> str | None:
+    front = NSWorkspace.sharedWorkspace().frontmostApplication()
+    return None if front is None else front.bundleIdentifier()
+
+
 def is_running(bundle_id: str) -> bool:
-    return any(a.bundleIdentifier() == bundle_id
-               for a in NSWorkspace.sharedWorkspace().runningApplications())
+    return bool(NSRunningApplication.runningApplicationsWithBundleIdentifier_(bundle_id))
 
 
-def terminate(bundle_id: str) -> None:
-    for a in NSWorkspace.sharedWorkspace().runningApplications():
-        if a.bundleIdentifier() == bundle_id:
-            a.terminate()
+def terminate(bundle_id: str, timeout_s: float = 5.0) -> None:
+    """Quit the app and wait until it is gone."""
+    for a in NSRunningApplication.runningApplicationsWithBundleIdentifier_(bundle_id):
+        a.terminate()
+    deadline = time.monotonic() + timeout_s
+    while is_running(bundle_id) and time.monotonic() < deadline:
+        time.sleep(0.1)
