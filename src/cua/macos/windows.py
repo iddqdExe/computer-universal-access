@@ -116,9 +116,11 @@ def focus_window(window_id: str) -> None:
 
 
 def _app_path(name: str) -> str | None:
-    if name.endswith(".app") or os.path.isdir(name):
+    """A path is used as it is; a name (also a bare bundle name like "Safari.app") is looked up."""
+    if "/" in name:
         return name if os.path.isdir(name) else None
-    return NSWorkspace.sharedWorkspace().fullPathForApplication_(name)
+    stem = name[:-4] if name.endswith(".app") else name
+    return NSWorkspace.sharedWorkspace().fullPathForApplication_(stem)
 
 
 def launch_app(name: str) -> None:

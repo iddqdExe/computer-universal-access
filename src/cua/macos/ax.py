@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import threading
+import time
 
-from AppKit import NSWorkspace
+from AppKit import NSRunningApplication, NSWorkspace
 from ApplicationServices import (
     AXUIElementCopyAttributeValue,
     AXUIElementCopyMultipleAttributeValues,
     AXUIElementCreateApplication,
+    AXUIElementCreateSystemWide,
+    AXUIElementGetPid,
     AXUIElementPerformAction,
     AXUIElementSetAttributeValue,
+    AXUIElementSetMessagingTimeout,
     AXValueGetType,
     AXValueGetValue,
     AXValueRef,
@@ -18,7 +22,9 @@ from ApplicationServices import (
     kAXDescriptionAttribute,
     kAXEnabledAttribute,
     kAXErrorActionUnsupported,
+    kAXErrorCannotComplete,
     kAXErrorSuccess,
+    kAXFocusedApplicationAttribute,
     kAXFocusedAttribute,
     kAXFocusedWindowAttribute,
     kAXPositionAttribute,
@@ -47,6 +53,14 @@ MAX_DEPTH = 30
 MAX_VISITED = 5000  # web views can hold huge trees; stop walking after this many nodes
 VALUE_LIMIT = 80
 UNKNOWN_ID = "Unknown element id; call ui_tree again."
+# How long one request waits for an app to answer. macOS's own default differs between
+# versions (1.5 s here, 6 s on older ones), so it is set explicitly.
+AX_TIMEOUT_S = 1.5
+# A walk gives up at its second unanswered request (about 3 s), even when each one ends a
+# little before the timeout.
+STALL_LIMIT_S = AX_TIMEOUT_S * 1.5
+NOT_ANSWERING = ("{app} is not answering Accessibility requests (it may be busy or hung); "
+                 "wait a moment and try again, or take a screenshot.")
 
 _ATTRS = [
     kAXRoleAttribute, kAXChildrenAttribute, kAXTitleAttribute, kAXDescriptionAttribute,
@@ -61,8 +75,11 @@ def _is_missing(value) -> bool:
     )
 
 
-def _attributes(element) -> dict[str, object]:
+def _attributes(element) -> dict[str, object] | None:
+    """The element's attributes; None when its app did not answer in time."""
     err, values = AXUIElementCopyMultipleAttributeValues(element, _ATTRS, 0, None)
+    if err == kAXErrorCannotComplete:
+        return None
     if err != kAXErrorSuccess or values is None:
         return {}
     return {a: v for a, v in zip(_ATTRS, values, strict=True) if not _is_missing(v)}
@@ -92,24 +109,51 @@ def _text(value) -> str:
     return ""
 
 
+def _focused_pid() -> int | None:
+    err, app = AXUIElementCopyAttributeValue(
+        AXUIElementCreateSystemWide(), kAXFocusedApplicationAttribute, None)
+    if err != kAXErrorSuccess or app is None:
+        return None
+    err, pid = AXUIElementGetPid(app, None)
+    return pid if err == kAXErrorSuccess else None
+
+
+def _front_app() -> tuple[int, str]:
+    """Pid and name of the app in front, asked from Accessibility at this moment.
+
+    NSWorkspace updates its frontmost app only while an AppKit loop runs, and a view-only
+    server runs none; it is the fallback when Accessibility cannot say.
+    """
+    pid = _focused_pid()
+    if pid is None:
+        front = NSWorkspace.sharedWorkspace().frontmostApplication()
+        if front is None:
+            raise BackendError("No app is frontmost.")
+        return front.processIdentifier(), str(front.localizedName())
+    app = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+    name = app.localizedName() if app is not None else None
+    return pid, str(name) if name else f"The app with pid {pid}"
+
+
 class AXTree:
     """Walks the frontmost app's tree; ids e1, e2, ... are valid until the next walk."""
 
     def __init__(self) -> None:
         self._elements: dict[str, object] = {}
         self._lock = threading.Lock()
+        # On the system-wide element the timeout applies to every request of this process.
+        AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), AX_TIMEOUT_S)
 
-    def _roots(self, scope: str) -> list:
-        front = NSWorkspace.sharedWorkspace().frontmostApplication()
-        if front is None:
-            raise BackendError("No app is frontmost.")
-        app = AXUIElementCreateApplication(front.processIdentifier())
+    def _roots(self, pid: int, name: str, scope: str) -> list:
+        app = AXUIElementCreateApplication(pid)
         attr = kAXFocusedWindowAttribute if scope == "window" else kAXWindowsAttribute
         err, value = AXUIElementCopyAttributeValue(app, attr, None)
+        if err == kAXErrorCannotComplete:
+            raise BackendError(NOT_ANSWERING.format(app=name))
         if err != kAXErrorSuccess or not value:
             if scope == "window":
                 raise BackendError(
-                    f"{front.localizedName()} has no focused window readable through "
+                    f"{name} has no focused window readable through "
                     "Accessibility; try scope='app' or run check_setup."
                 )
             return []
@@ -118,14 +162,22 @@ class AXTree:
     def tree(self, scope: str, interactive_only: bool, max_elements: int) -> list[UIElement]:
         out: list[UIElement] = []
         elements: dict[str, object] = {}
+        pid, name = _front_app()
         # Each entry carries the area its element can be seen in (None: unknown, so visible).
         stack: list[tuple[object, int, Rect | None]] = [
-            (root, 0, None) for root in reversed(self._roots(scope))]
+            (root, 0, None) for root in reversed(self._roots(pid, name, scope))]
         visited = 0
+        stalled = 0.0  # seconds spent on requests the app did not answer
         while stack and len(out) < max_elements and visited < MAX_VISITED:
             element, depth, clip = stack.pop()
             visited += 1
+            asked = time.monotonic()
             attrs = _attributes(element)
+            if attrs is None:
+                stalled += time.monotonic() - asked
+                if stalled >= STALL_LIMIT_S:
+                    raise BackendError(NOT_ANSWERING.format(app=name))
+                continue
             role = str(attrs.get(kAXRoleAttribute) or "")
             bounds = _bounds(attrs)
             if role in UNCLIPPED_ROLES:

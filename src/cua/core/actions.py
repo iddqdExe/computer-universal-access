@@ -6,6 +6,7 @@ control is checked between steps, so a stop or failure never leaves input stuck.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from typing import Literal
 
@@ -24,6 +25,10 @@ CLICK_HOLD_S = 0.06  # a release at the same instant as the press is missed by m
 
 def _ease(t: float) -> float:
     return 3 * t * t - 2 * t * t * t
+
+
+UNICODE_CHUNK = 50  # characters typed between checks for the stop hotkey
+_NEWLINE = re.compile(r"\r\n|\r|\n")
 
 
 class Actions:
@@ -165,13 +170,22 @@ class Actions:
         self, text: str, mode: Literal["unicode", "keys"] = "unicode", interval_ms: int = 0
     ) -> None:
         if mode == "unicode":
-            if not interval_ms:
-                self.backend.type_unicode(text)
-                return
-            for ch in text:
-                self.control.check()
-                self.backend.type_unicode(ch)
-                self.sleep(interval_ms / 1000)
+            for i, line in enumerate(_NEWLINE.split(text)):
+                if i:  # a typed "\n" reaches no app: press Return like a person
+                    self.control.check()
+                    self._key_down("enter")
+                    self._key_up("enter")
+                    if interval_ms:
+                        self.sleep(interval_ms / 1000)
+                if interval_ms:
+                    for ch in line:
+                        self.control.check()
+                        self.backend.type_unicode(ch)
+                        self.sleep(interval_ms / 1000)
+                    continue
+                for start in range(0, len(line), UNICODE_CHUNK):  # the stop hotkey works
+                    self.control.check()                         # between chunks
+                    self.backend.type_unicode(line[start:start + UNICODE_CHUNK])
             return
         keys = [char_to_key(ch) for ch in text]  # validate everything before typing
         for name, shift in keys:

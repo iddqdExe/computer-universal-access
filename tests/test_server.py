@@ -1,7 +1,9 @@
 import dataclasses
 import io
+import threading
 import time
 
+import anyio
 import pytest
 from mcp.client import Client
 from PIL import Image as PILImage
@@ -663,3 +665,186 @@ async def test_without_an_active_display_tools_say_it_may_be_asleep(server, fake
     async with Client(server) as c:
         r = await c.call_tool(tool, args)
     assert r.is_error and "No display is active" in text(r)
+
+
+# --- deferred minors: screenshots ------------------------------------------------------
+
+
+async def test_a_region_crossing_the_edge_is_clipped_to_the_screenshot(server):
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {"display": 1})
+        r = await c.call_tool("screenshot", {"region": [1200, 700, 200, 200]})
+        left = await c.call_tool("screenshot", {"display": 1, "region": [-50, 10, 100, 100]})
+    assert text(r).startswith("region (1200,700,133,162) of display 1, image 133x162")
+    assert "clipped" in text(r)
+    assert text(left).startswith("region (0,10,50,100) of display 1")
+
+
+async def test_a_region_clipped_at_a_gap_says_what_it_shows(tmp_path):
+    fake = FakeBackend([MAIN, EXT_RIGHT])
+    server, rt = build_server(fake, Settings("ctrl+alt+esc", 30.0, 0, tmp_path))
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {"display": "all"})
+        everything = rt.last_space["all"]
+        x0, y0 = everything.from_global(1500, 1000)
+        x1, y1 = everything.from_global(1700, 1300)  # below MAIN: only MAIN is touched
+        r = await c.call_tool("screenshot", {"region": [x0, y0, x1 - x0, y1 - y0]})
+    _, bottom = everything.from_global(1700, 1117)
+    assert text(r).startswith(
+        f"region ({round(x0)},{round(y0)},{round(x1 - x0)},{round(bottom - y0)}) of all displays")
+    assert "clipped" in text(r)
+
+
+async def test_after_a_click_in_a_frame_the_screenshot_shows_where_it_landed(server, fake, runtime):
+    fake.windows = [WindowInfo("w7", "Notes", 42, "Ideas", Rect(-300, 100, 800, 600))]
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {"window": "w7"})  # home: display 1 (its centre)
+        x, y = runtime.last_space["frame"].from_global(-100, 300)  # on display 2
+        r = await c.call_tool("click", {"x": x, "y": y})
+    assert r.content[1].text.startswith('display 2 "Ext"')
+
+
+async def test_region_schema_asks_for_four_numbers(server):
+    async with Client(server) as c:
+        tools = {t.name: t for t in (await c.list_tools()).tools}
+    region = tools["screenshot"].input_schema["properties"]["region"]
+    array = next(s for s in region.get("anyOf", [region]) if s.get("type") == "array")
+    assert array["minItems"] == 4 and array["maxItems"] == 4
+
+
+async def test_a_window_under_a_bigger_one_is_covered_not_partly(server, fake):
+    fake.windows = [WindowInfo("w1", "Finder", 9, "Home", Rect(50, 50, 1000, 800)), NOTES]
+    async with Client(server) as c:
+        r = await c.call_tool("screenshot", {"window": "w7"})
+    assert 'covered by Finder "Home"' in text(r) and "partly" not in text(r)
+
+
+async def test_a_window_over_only_the_offscreen_part_does_not_cover(server, fake):
+    fake.windows = [WindowInfo("w1", "Finder", 9, "Home", Rect(1800, 100, 300, 300)),
+                    WindowInfo("w7", "Notes", 42, "Ideas", Rect(1600, 100, 400, 300))]
+    async with Client(server) as c:
+        r = await c.call_tool("screenshot", {"window": "w7"})
+    assert not r.is_error and "covered" not in text(r)
+
+
+async def test_screenshot_after_its_display_is_unplugged_shows_display_1(server, fake):
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {"display": 2})
+        fake.set_displays([MAIN])
+        r = await c.call_tool("screenshot", {})
+    assert not r.is_error and text(r).startswith("display 1 ")
+    assert "display 2 is no longer connected" in text(r)
+
+
+async def test_a_too_large_high_detail_png_is_sent_as_jpeg(server, monkeypatch):
+    monkeypatch.setattr(cua.server, "MAX_PNG_BYTES", 100)
+    async with Client(server) as c:
+        r = await c.call_tool("screenshot", {"display": 1, "region": [0, 0, 300, 200],
+                                             "detail": "high"})
+    assert r.content[1].mime_type == "image/jpeg"
+
+
+async def test_a_click_at_the_cursor_in_a_frame_shows_its_display(server, fake):
+    fake.windows = [WindowInfo("w7", "Notes", 42, "Ideas", Rect(-1000, 100, 400, 300))]
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {"window": "w7"})
+        await c.call_tool("mouse_move", {"x": 10, "y": 10, "screenshot": False})
+        r = await c.call_tool("click", {})
+    assert r.content[1].text.startswith('display 2 "Ext"')
+
+
+async def test_scroll_in_a_region_takes_its_pixels(server, fake):
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {"display": 1, "region": [100, 100, 400, 200]})
+        await c.call_tool("scroll", {"x": 0, "y": 0, "direction": "down", "screenshot": False})
+    scroll = next(x for x in fake.calls if x[0] == "scroll")
+    assert scroll[1:3] == pytest.approx((100 * 1728 / 1333, 100 * 1117 / 862))
+
+
+async def test_plain_screenshot_after_a_window_shows_its_display(server, fake):
+    fake.windows = [WindowInfo("w7", "Notes", 42, "Ideas", Rect(-1000, 100, 400, 300))]
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {"window": "w7"})
+        r = await c.call_tool("screenshot", {})
+    assert text(r).startswith('display 2 "Ext"')
+
+
+# --- deferred minors: windows, input, apps ---------------------------------------------
+
+
+async def test_focus_window_takes_a_numeric_id(server, fake):
+    fake.windows = [dataclasses.replace(NOTES, id="7")]
+    async with Client(server) as c:
+        r = await c.call_tool("focus_window", {"window_id": 7, "screenshot": False})
+    assert not r.is_error and ("focus_window", "7") in fake.calls
+
+
+@pytest.mark.parametrize("tool,args", [
+    ("click", {"x": 10}), ("click", {"y": 10}),
+    ("gesture", {"kind": "pinch", "amount": 0.5, "y": 10}),
+])
+async def test_half_a_point_is_an_error_not_a_press_at_the_cursor(server, fake, tool, args):
+    async with Client(server) as c:
+        r = await c.call_tool(tool, {**args, "screenshot": False})
+    assert r.is_error and "both x and y" in text(r)
+    assert not [x for x in fake.calls if x[0] in ("mouse_button", "gesture")]
+
+
+# --- deferred minors: server robustness ----------------------------------------------
+
+
+class StuckFake(FakeBackend):
+    """Pressing "a" hangs until the test lets it go."""
+
+    def __init__(self, *args) -> None:
+        super().__init__(*args)
+        self.pressing = threading.Event()
+        self.let_go = threading.Event()
+
+    def key(self, name, down):
+        if name == "a" and down:
+            self.pressing.set()
+            self.let_go.wait(10)
+        super().key(name, down)
+
+
+async def test_release_all_does_not_wait_for_a_running_action(tmp_path):
+    fake = StuckFake([MAIN, EXT_LEFT])
+    server, rt = build_server(fake, Settings("ctrl+alt+esc", 30.0, 0, tmp_path))
+    async with Client(server) as c:
+        await c.call_tool("key_down", {"combo": "shift"})
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(c.call_tool, "key", {"combo": "a", "screenshot": False})
+            try:
+                assert await anyio.to_thread.run_sync(fake.pressing.wait, 5)
+                with anyio.fail_after(2):
+                    r = await c.call_tool("release_all", {})
+            finally:
+                fake.let_go.set()
+    assert "key:shift" in text(r) and rt.held.held() == []
+    assert ("key", "shift", False) in fake.calls
+
+
+async def test_a_view_only_server_still_refuses_release_all(fake, tmp_path):
+    server, _ = build_server(fake, Settings("ctrl+alt+esc", 30.0, 0, tmp_path), observer=True)
+    async with Client(server) as c:
+        r = await c.call_tool("release_all", {})
+    assert r.is_error and "Another Claude Code session" in text(r)
+
+
+# --- final review fixes ---------------------------------------------------------------
+
+
+async def test_type_text_says_a_newline_presses_return(server):
+    async with Client(server) as c:
+        tool = next(t for t in (await c.list_tools()).tools if t.name == "type_text")
+    assert "Return" in tool.description and "shift+enter" in tool.description
+
+
+async def test_an_action_after_its_display_was_unplugged_is_not_reported_failed(server, fake):
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {"display": 2})
+        fake.set_displays([MAIN])
+        r = await c.call_tool("type_text", {"text": "hi"})
+    assert not r.is_error, text(r)
+    assert r.content[1].text.startswith('display 1 "Built-in"')

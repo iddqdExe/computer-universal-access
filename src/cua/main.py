@@ -67,6 +67,23 @@ def _make_backend() -> Any:
     sys.exit(1)
 
 
+def _stop_appkit() -> None:
+    """End NSApp.run() so that runEventLoop returns and main() cleans up.
+
+    AppHelper.stopEventLoop would call NSApp.terminate_, which exits the process at once.
+    """
+    from AppKit import NSApplication, NSEvent, NSEventTypeApplicationDefined
+
+    app = NSApplication.sharedApplication()
+    app.stop_(None)
+    # stop: takes effect after the next event; post one so that run() returns now
+    app.postEvent_atStart_(
+        NSEvent.otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2_(  # noqa: E501
+            NSEventTypeApplicationDefined, (0, 0), 0, 0, 0, None, 0, 0, 0),
+        True,
+    )
+
+
 def _run_with_appkit(server: Any, rt: Runtime, settings: Settings) -> None:
     from AppKit import NSApplication, NSApplicationActivationPolicyAccessory
     from PyObjCTools import AppHelper
@@ -85,9 +102,9 @@ def _run_with_appkit(server: Any, rt: Runtime, settings: Settings) -> None:
         except Exception as exc:  # report, then shut down cleanly
             _log(f"server stopped: {exc!r}")
         finally:
-            rt.held.release_all()
+            rt.held.release_all()  # at once: the main thread may take a moment to stop
             rt.awake.release()
-            AppHelper.callAfter(AppHelper.stopEventLoop)
+            AppHelper.callAfter(_stop_appkit)
 
     threading.Thread(target=serve, name="cua-mcp", daemon=True).start()
     AppHelper.runEventLoop(installInterrupt=True)
@@ -106,7 +123,7 @@ def main() -> None:
 
     def on_term() -> None:
         rt.held.release_all()
-        rt.awake.release()
+        # The sleep hold ends with the process; taking its lock here could deadlock.
         os._exit(0)
 
     watch_sigterm(on_term)

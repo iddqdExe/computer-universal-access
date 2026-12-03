@@ -27,8 +27,9 @@ def permissions() -> dict[str, bool]:
 
 def open_permission_settings(name: str) -> None:
     url = SETTINGS_URLS.get(name)
-    if url:
-        subprocess.run(["open", url], check=False)
+    if url:  # stdout of this process carries MCP: the child must not write to it
+        subprocess.run(["open", url], check=False, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL)
 
 
 def _process_chain() -> list[str]:

@@ -50,6 +50,9 @@ class FakeBackend:
 
     def _record(self, *call: object) -> None:
         self.calls.append(call)
+        self._write_trace(*call)
+
+    def _write_trace(self, *call: object) -> None:
         if self._trace:
             with open(self._trace, "a", encoding="utf-8") as f:
                 f.write(" ".join(map(str, call)) + "\n")
@@ -136,6 +139,7 @@ class FakeBackend:
 
     def keep_awake(self, on: bool) -> None:
         self.awake.append(on)
+        self._write_trace("keep_awake", on)
 
     def permissions(self) -> dict[str, bool]:
         return dict(self.granted)

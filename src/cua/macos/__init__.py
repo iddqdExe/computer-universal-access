@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Literal
 
 from PIL import Image
 
-from ..core.backend import GestureKind, GesturePhase, UIElement, Unsupported, WindowInfo
+from ..core.backend import GestureKind, GesturePhase, UIElement, WindowInfo
 from ..core.geometry import Display
 from . import capture as _capture
 from . import displays as _displays
@@ -95,9 +95,3 @@ class MacBackend:
 
     def setup_hints(self) -> list[str]:
         return _permissions.setup_hints()
-
-    def __getattr__(self, name: str) -> Any:
-        def not_yet(*args: Any, **kwargs: Any) -> Any:
-            raise Unsupported(f"{name} is not implemented on macOS yet.")
-
-        return not_yet
