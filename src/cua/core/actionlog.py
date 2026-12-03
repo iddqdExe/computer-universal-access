@@ -1,0 +1,40 @@
+"""Local action log. Typed text and clipboard contents are never written, only lengths."""
+
+from __future__ import annotations
+
+import logging
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
+from typing import Any
+
+
+def _mask(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {
+            k: f"<text: {len(v)} chars>" if k == "text" and isinstance(v, str) else _mask(v)
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [_mask(v) for v in value]
+    return value
+
+
+class ActionLog:
+    def __init__(self, log_dir: Path) -> None:
+        log_dir.mkdir(parents=True, exist_ok=True)
+        self._logger = logging.getLogger(f"cua.actions.{log_dir}")
+        self._logger.setLevel(logging.INFO)
+        self._logger.propagate = False
+        if not self._logger.handlers:
+            handler = RotatingFileHandler(
+                log_dir / "actions.log", maxBytes=5_000_000, backupCount=3, encoding="utf-8"
+            )
+            handler.setFormatter(logging.Formatter("%(asctime)s %(message)s"))
+            self._logger.addHandler(handler)
+
+    def record(self, tool: str, params: dict, result: str) -> None:
+        if tool == "clipboard_get":
+            result = f"<clipboard: {len(result)} chars>"
+        self._logger.info("%s %s -> %s", tool, _mask(params), result[:200])
+        for h in self._logger.handlers:
+            h.flush()

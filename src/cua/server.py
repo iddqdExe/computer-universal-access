@@ -1,0 +1,672 @@
+"""MCP tool surface: a thin layer over core actions and the platform backend."""
+
+from __future__ import annotations
+
+import functools
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Annotated, Any, Literal
+
+import anyio
+from mcp.server.mcpserver import Image, MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+from pydantic import Field
+
+from .config import Settings
+from .core.actionlog import ActionLog
+from .core.actions import Actions
+from .core.backend import Backend, BackendError, UIElement, Unsupported
+from .core.control import CallScope, Control, Interrupted, Stopped
+from .core.geometry import (
+    CoordinateError,
+    Display,
+    ImageSpace,
+    Rect,
+    layout_fingerprint,
+    resolve_point,
+    space_for_all,
+    space_for_display,
+)
+from .core.held import HeldRegistry
+from .core.imaging import (
+    composite,
+    crop_for_zoom,
+    downscale,
+    encode_jpeg,
+    encode_png,
+    screen_still,
+)
+from .core.keys import KeyNameError, parse_combo
+from .core.sequence import MAX_SEQUENCE_MS, parse_steps
+from .core.sequence import run_sequence as execute_sequence
+
+Target = int | Literal["all"]
+Ms = Annotated[int, Field(ge=0, le=MAX_SEQUENCE_MS)]  # one call may take a minute at most
+Button = Literal["left", "right", "middle"]
+Direction = Literal["up", "down", "left", "right"]
+
+OBSERVER_MESSAGE = (
+    "Another Claude Code session controls this computer; only viewing tools work here."
+)
+LAYOUT_CHANGED = "Display layout changed since the last screenshot; take a new screenshot."
+OUT_OF_VIEW = "out of view (scroll to it)"
+STILL_WAIT_S = 1.5  # longest an action screenshot waits for animations to end
+
+INSTRUCTIONS = """\
+Controls this computer like a person: sees every display, moves the mouse, types, scrolls,
+performs trackpad gestures and reads accessibility trees.
+Coordinates: x/y are pixels of the screenshot you refer to. Take a screenshot of a display
+first; actions default to the display of your last screenshot. display="all" is an overview
+of every monitor in one image; its coordinates work too, but per-display screenshots are
+sharper. Use zoom to read small text; zoom images are for viewing only.
+Action tools return a fresh screenshot unless screenshot=false.
+Menus: while a menu is open, hovering another menu title switches to it,
+and clicking the title of the open menu closes it.
+Nothing can be clicked under a camera notch in the menu bar (list_displays shows where).
+While you act, an orange frame and a menu bar icon show the user you are in control; both are
+left out of screenshots on purpose.
+The user can stop you with a hotkey; then tools fail with "Stopped by the user": ask the user
+before calling resume. Never type passwords or secrets."""
+
+
+def _within_a_minute(total_ms: int) -> None:
+    if total_ms > MAX_SEQUENCE_MS:
+        raise ToolError(f"That would take {total_ms} ms; one call may take {MAX_SEQUENCE_MS} ms.")
+
+
+def _n(v: float) -> int | float:
+    return int(v) if float(v).is_integer() else round(v, 1)
+
+
+def _notch_text(d: Display, fingerprint: str) -> str:
+    if d.notch is None:
+        return ""
+    space = space_for_display(d, fingerprint)
+    x0, _ = space.from_global(d.notch.x, d.notch.y)
+    x1, _ = space.from_global(d.notch.x + d.notch.width, d.notch.y)
+    return f", camera notch in the menu bar at x {round(x0)}-{round(x1)} of its screenshots"
+
+
+def _containing(displays: list[Display], gx: float, gy: float) -> Display | None:
+    return next((d for d in displays if d.bounds.contains(gx, gy)), None)
+
+
+@dataclass
+class Runtime:
+    backend: Backend
+    settings: Settings
+    held: HeldRegistry
+    control: Control
+    actions: Actions
+    log: ActionLog
+    observer: bool
+    last_space: dict[Target, ImageSpace] = field(default_factory=dict)
+    last_target: Target | None = None
+    elements: dict[str, UIElement] = field(default_factory=dict)
+    action_lock: threading.Lock = field(default_factory=threading.Lock)
+
+    # --- displays and coordinates --------------------------------------------
+
+    def _display(self, displays: list[Display], index: int) -> Display:
+        for d in displays:
+            if d.index == index:
+                return d
+        raise ToolError(f"No display {index}; available: 1..{len(displays)}.")
+
+    def space(self, display: Target | None) -> tuple[ImageSpace, list[Display]]:
+        ds = self.backend.displays()
+        fp = layout_fingerprint(ds)
+        target = display if display is not None else (self.last_target or 1)
+        cached = self.last_space.get(target)
+        if cached is not None:
+            if cached.fingerprint != fp:
+                raise ToolError(LAYOUT_CHANGED)
+            return cached, ds
+        if target == "all":
+            return space_for_all(ds, fp), ds
+        return space_for_display(self._display(ds, target), fp), ds
+
+    def point(self, x: float, y: float, display: Target | None) -> tuple[float, float, Target, int]:
+        """Global point, the space target used, and the display index it lands on."""
+        space, ds = self.space(display)
+        gx, gy = resolve_point(space, x, y, ds)
+        on = _containing(ds, gx, gy)
+        return gx, gy, space.target, on.index if on else 1
+
+    def cursor_point(self) -> tuple[float, float, int]:
+        gx, gy = self.backend.cursor()
+        on = _containing(self.backend.displays(), gx, gy)
+        return gx, gy, on.index if on else 1
+
+    def screen_rect(self, rect: Rect, displays: list[Display], fp: str) -> str:
+        on = _containing(displays, rect.x + rect.width / 2, rect.y + rect.height / 2)
+        if on is None:
+            return "off-screen"
+        space = space_for_display(on, fp)
+        x0, y0 = space.from_global(rect.x, rect.y)
+        x1, y1 = space.from_global(rect.x + rect.width, rect.y + rect.height)
+        return f"display {on.index} ({round(x0)},{round(y0)},{round(x1 - x0)},{round(y1 - y0)})"
+
+    # --- screenshots ----------------------------------------------------------
+
+    def frames(self, target: Target) -> list[tuple[Display, Any]]:
+        """Fresh captures of the displays a screenshot of `target` shows."""
+        ds = self.backend.displays()
+        chosen = ds if target == "all" else [self._display(ds, target)]
+        return [(d, self.backend.capture(d)) for d in chosen]
+
+    def settled_frames(self, target: Target) -> list[tuple[Display, Any]]:
+        """Capture until two frames in a row match, so animations are over; give up after
+        STILL_WAIT_S and use the latest frame."""
+        frames = self.frames(target)
+        deadline = time.monotonic() + STILL_WAIT_S
+        while time.monotonic() < deadline:
+            latest = self.frames(target)
+            same = [d for d, _ in latest] == [d for d, _ in frames] and all(
+                screen_still(a, b) for (_, a), (_, b) in zip(frames, latest, strict=True))
+            frames = latest
+            if same:
+                break
+        return frames
+
+    def shot(
+        self, display: Target | None, frames: list[tuple[Display, Any]] | None = None
+    ) -> list[Any]:
+        ds = self.backend.displays()
+        fp = layout_fingerprint(ds)
+        target: Target = display if display is not None else (self.last_target or 1)
+        wanted = ds if target == "all" else [self._display(ds, target)]
+        if frames is None or [d for d, _ in frames] != wanted:
+            frames = self.frames(target)
+        if target == "all":
+            space = space_for_all(ds, fp)
+            img = composite(frames, space)
+            label = f"all {len(ds)} displays"
+        else:
+            d, raw = frames[0]
+            space = space_for_display(d, fp)
+            img = downscale(raw, (space.image_width, space.image_height))
+            label = f'display {d.index} "{d.name}"'
+        self.last_space[target] = space
+        self.last_target = target
+        gx, gy = self.backend.cursor()
+        if space.region.contains(gx, gy):
+            cx, cy = space.from_global(gx, gy)
+            cursor = f"cursor at ({round(cx)}, {round(cy)})"
+        else:
+            cursor = "cursor off this display"
+        text = f"{label}, image {space.image_width}x{space.image_height}, {cursor}"
+        return [text, Image(data=encode_jpeg(img), format="jpeg")]
+
+    def done(self, message: str, target: Target | None, screenshot: bool) -> Any:
+        if not screenshot:
+            return message
+        time.sleep(self.settings.settle_ms / 1000)
+        if isinstance(target, int) and target > len(self.backend.displays()):
+            target = 1
+        resolved: Target = target if target is not None else (self.last_target or 1)
+        try:
+            return [message, *self.shot(resolved, self.settled_frames(resolved))]
+        except BackendError as exc:  # the action itself already happened: never report it failed
+            return [message, f"screenshot failed: {exc}"]
+
+    # --- tool call plumbing ---------------------------------------------------
+
+    def call(
+        self, name: str, fn: Callable[..., Any], kwargs: dict, action: bool,
+        scope: CallScope | None = None,
+    ) -> Any:
+        self.held.touch()
+        result: Any = None
+        try:
+            with self.control.call_scope(scope or CallScope()), self.held.busy():
+                if action:
+                    if self.observer:
+                        raise ToolError(OBSERVER_MESSAGE)
+                    with self.action_lock:
+                        result = fn(**kwargs)
+                else:
+                    result = fn(**kwargs)
+            return result
+        except ToolError as exc:
+            result = f"ERROR: {exc}"
+            raise
+        except (Stopped, Interrupted, BackendError, CoordinateError, KeyNameError,
+                ValueError) as exc:
+            result = f"ERROR: {exc}"
+            raise ToolError(str(exc)) from exc
+        finally:
+            summary = result if isinstance(result, str) else (
+                result[0] if isinstance(result, list) and result else "ok"
+            )
+            self.log.record(name, kwargs, str(summary))
+
+
+def build_server(
+    backend: Backend, settings: Settings, *, observer: bool = False
+) -> tuple[MCPServer, Runtime]:
+    held = HeldRegistry(settings.idle_release_s)
+    control = Control(held)
+    rt = Runtime(
+        backend=backend,
+        settings=settings,
+        held=held,
+        control=control,
+        actions=Actions(backend, held, control),
+        log=ActionLog(settings.log_dir),
+        observer=observer,
+    )
+    server = MCPServer("computer", instructions=INSTRUCTIONS)
+    act = rt.actions
+
+    def tool(action: bool) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+        def register(fn: Callable[..., Any]) -> Callable[..., Any]:
+            @functools.wraps(fn)
+            async def wrapper(**kwargs: Any) -> Any:
+                scope = CallScope()
+                try:
+                    return await anyio.to_thread.run_sync(
+                        functools.partial(rt.call, fn.__name__, fn, kwargs, action, scope),
+                        abandon_on_cancel=True,
+                    )
+                except anyio.get_cancelled_exc_class():
+                    # The client cancelled the call or closed stdin: stop the worker now.
+                    control.cancel(scope)
+                    raise
+
+            server.tool(description=fn.__doc__, structured_output=False)(wrapper)
+            return fn
+
+        return register
+
+    # --- viewing --------------------------------------------------------------
+
+    @tool(action=False)
+    def check_setup() -> str:
+        """Check OS permissions and setup; opens the settings page for anything missing."""
+        lines = []
+        permissions = backend.permissions()
+        for name, ok in permissions.items():
+            lines.append(f"{name}: {'granted' if ok else 'missing'}")
+            if not ok:
+                backend.open_permission_settings(name)
+                lines.append(f"  opened the settings page for {name}")
+        if not all(permissions.values()):
+            lines += backend.setup_hints()
+        lines.append("mode: observer (another session controls this computer)"
+                     if rt.observer else "mode: controlling")
+        lines.append(f"state: {control.state}; stop hotkey: {settings.hotkey}")
+        return "\n".join(lines)
+
+    @tool(action=False)
+    def list_displays() -> str:
+        """List displays: index (primary = 1), name, pixel size, layout origin, scale."""
+        lines = []
+        ds = backend.displays()
+        fp = layout_fingerprint(ds)
+        for d in ds:
+            pw, ph = d.pixel_size
+            b = d.bounds
+            lines.append(
+                f'{d.index}: "{d.name}" {pw}x{ph}px, origin ({_n(b.x)},{_n(b.y)}), '
+                f"{_n(b.width)}x{_n(b.height)} logical, scale {d.scale:g}"
+                + (", primary" if d.is_primary else "")
+                + _notch_text(d, fp)
+            )
+        return "\n".join(lines)
+
+    @tool(action=False)
+    def screenshot(display: Target | None = None) -> list[Any]:
+        """Screenshot one display (default: the last one used, else 1) or "all" displays."""
+        return rt.shot(display)
+
+    @tool(action=False)
+    def zoom(display: int, x: int, y: int, width: int, height: int) -> list[Any]:
+        """Show a region of a display's last screenshot at full resolution (view only)."""
+        space, ds = rt.space(display)
+        full = backend.capture(rt._display(ds, display))
+        img = crop_for_zoom(full, space, x, y, width, height)
+        text = (f"zoom of display {display} region ({x},{y},{width},{height}), image "
+                f"{img.width}x{img.height}; act using the display screenshot coordinates")
+        return [text, Image(data=encode_png(img), format="png")]
+
+    @tool(action=False)
+    def cursor_position() -> str:
+        """Where the mouse cursor is, in screenshot coordinates of its display."""
+        gx, gy = backend.cursor()
+        ds = backend.displays()
+        on = _containing(ds, gx, gy)
+        if on is None:
+            return f"cursor at global ({_n(gx)}, {_n(gy)}), not on any display"
+        space = space_for_display(on, layout_fingerprint(ds))
+        x, y = space.from_global(gx, gy)
+        return f"display {on.index}: ({round(x)}, {round(y)})"
+
+    @tool(action=False)
+    def list_windows() -> str:
+        """List visible windows with ids and their place in screenshot coordinates."""
+        ds = backend.displays()
+        fp = layout_fingerprint(ds)
+        rows = [f'{w.id} {w.app} — "{w.title}" {rt.screen_rect(w.bounds, ds, fp)}'
+                for w in backend.list_windows()]
+        return "\n".join(rows) or "No windows."
+
+    @tool(action=False)
+    def clipboard_get() -> str:
+        """Read the clipboard text."""
+        return backend.clipboard_get()
+
+    @tool(action=False)
+    def ui_tree(
+        scope: Literal["window", "app"] = "window",
+        interactive_only: bool = True,
+        max_elements: int = 300,
+    ) -> str:
+        """List UI elements of the frontmost app (accessibility tree) with ids and places."""
+        elements = backend.ui_tree(scope, interactive_only, max_elements)
+        rt.elements = {e.id: e for e in elements}
+        ds = backend.displays()
+        fp = layout_fingerprint(ds)
+        rows = []
+        for e in elements:
+            row = f'{e.id} {e.role} "{e.name}"'
+            row += f' value="{e.value}"' if e.value else ""
+            row += "" if e.enabled else " disabled"
+            row += " focused" if e.focused else ""
+            place = OUT_OF_VIEW if e.hidden else rt.screen_rect(e.bounds, ds, fp)
+            rows.append(f"{row} {place}")
+        return "\n".join(rows) or "No elements."
+
+    @tool(action=False)
+    def wait(ms: int, screenshot: bool = True) -> Any:
+        """Wait up to 60000 ms (for something to load), then optionally screenshot."""
+        if not 0 <= ms <= 60_000:
+            raise ToolError("ms must be in 0..60000.")
+        control.sleep_until(time.perf_counter() + ms / 1000)
+        return rt.done(f"Waited {ms} ms.", None, screenshot)
+
+    @tool(action=False)
+    def resume() -> str:
+        """Resume after the user stopped you. Call only after the user agreed in chat."""
+        control.resume()
+        return "Resumed."
+
+    # --- mouse ----------------------------------------------------------------
+
+    @tool(action=True)
+    def mouse_move(
+        x: float, y: float, display: Target | None = None, duration_ms: Ms = 0,
+        screenshot: bool = True,
+    ) -> Any:
+        """Move the mouse to a point of a screenshot (optionally smoothly over duration_ms)."""
+        gx, gy, target, on = rt.point(x, y, display)
+        with control.acting(on):
+            act.move(gx, gy, duration_ms)
+        return rt.done("Moved.", target, screenshot)
+
+    @tool(action=True)
+    def click(
+        x: float | None = None, y: float | None = None, display: Target | None = None,
+        button: Button = "left", count: Annotated[int, Field(ge=1, le=3)] = 1,
+        modifiers: list[str] | None = None,
+        screenshot: bool = True,
+    ) -> Any:
+        """Click at a point (or at the cursor). count=2 double-click; modifiers e.g. ["cmd"]."""
+        mods = parse_combo("+".join(modifiers)).modifiers if modifiers else ()
+        if x is None or y is None:
+            gx, gy, on = rt.cursor_point()
+            target: Target | None = rt.last_target
+        else:
+            gx, gy, target, on = rt.point(x, y, display)
+        with control.acting(on):
+            act.click(gx, gy, button, count, mods)
+        return rt.done("Clicked.", target, screenshot)
+
+    @tool(action=True)
+    def drag(
+        x1: float, y1: float, x2: float, y2: float, display: Target | None = None,
+        button: Button = "left", duration_ms: Ms = 300, screenshot: bool = True,
+    ) -> Any:
+        """Press at (x1, y1), move to (x2, y2) and release."""
+        gx1, gy1, target, on = rt.point(x1, y1, display)
+        gx2, gy2, _, _ = rt.point(x2, y2, target)
+        with control.acting(on):
+            act.drag((gx1, gy1), (gx2, gy2), button, duration_ms)
+        return rt.done("Dragged.", target, screenshot)
+
+    @tool(action=True)
+    def mouse_down(button: Button = "left") -> str:
+        """Press and hold a mouse button at the cursor (auto-released after 30 s idle)."""
+        _, _, on = rt.cursor_point()
+        with control.acting(on):
+            act.mouse_down(button)
+        return f"{button} button down."
+
+    @tool(action=True)
+    def mouse_up(button: Button = "left") -> str:
+        """Release a held mouse button."""
+        _, _, on = rt.cursor_point()
+        with control.acting(on):
+            act.mouse_up(button)
+        return f"{button} button up."
+
+    @tool(action=True)
+    def mouse_move_relative(dx: int, dy: int) -> str:
+        """Move the mouse by a relative amount in device units (camera control in games)."""
+        _, _, on = rt.cursor_point()
+        with control.acting(on):
+            backend.mouse_move_relative(dx, dy)
+        return "Moved."
+
+    @tool(action=True)
+    def scroll(
+        x: float, y: float, direction: Direction, amount: float = 3,
+        unit: Literal["lines", "pixels"] = "lines", momentum: bool = False,
+        display: Target | None = None, screenshot: bool = True,
+    ) -> Any:
+        """Scroll at a point: lines (mouse wheel) or pixels (trackpad-like, optional momentum)."""
+        gx, gy, target, on = rt.point(x, y, display)
+        with control.acting(on):
+            act.scroll(gx, gy, direction, amount, unit, momentum)
+        return rt.done("Scrolled.", target, screenshot)
+
+    # --- keyboard -------------------------------------------------------------
+
+    @tool(action=True)
+    def type_text(
+        text: str, mode: Literal["unicode", "keys"] = "unicode",
+        interval_ms: Annotated[int, Field(ge=0, le=1000)] = 0, screenshot: bool = True,
+    ) -> Any:
+        """Type text. unicode works with any layout; keys presses US-layout keys (games)."""
+        _within_a_minute(len(text) * interval_ms)
+        with control.acting(rt.last_target if isinstance(rt.last_target, int) else None):
+            act.type_text(text, mode, interval_ms)
+        return rt.done(f"Typed {len(text)} characters.", None, screenshot)
+
+    @tool(action=True)
+    def key(
+        combo: str, repeat: Annotated[int, Field(ge=1, le=100)] = 1, hold_ms: Ms = 0,
+        screenshot: bool = True,
+    ) -> Any:
+        """Press a key combo like "cmd+shift+4", "ctrl+c", "enter", "f5"."""
+        _within_a_minute(repeat * hold_ms)
+        with control.acting(rt.last_target if isinstance(rt.last_target, int) else None):
+            act.press_combo(parse_combo(combo), repeat, hold_ms)
+        return rt.done(f"Pressed {combo}.", None, screenshot)
+
+    @tool(action=True)
+    def key_down(combo: str) -> str:
+        """Hold keys down until key_up (auto-released after 30 s without tool calls)."""
+        with control.acting(None):
+            act.key_down(parse_combo(combo))
+        return f"Holding {combo}."
+
+    @tool(action=True)
+    def key_up(combo: str) -> str:
+        """Release keys held with key_down."""
+        with control.acting(None):
+            act.key_up(parse_combo(combo))
+        return f"Released {combo}."
+
+    # --- gestures and sequences -----------------------------------------------
+
+    @tool(action=True)
+    def gesture(
+        kind: Literal["pinch", "rotate", "smart_zoom", "swipe", "mission_control",
+                      "app_expose", "show_desktop", "next_space", "previous_space"],
+        x: float | None = None, y: float | None = None, display: Target | None = None,
+        amount: float | None = None, direction: Direction | None = None, fingers: int = 2,
+        duration_ms: Ms = 400, screenshot: bool = True,
+    ) -> Any:
+        """Trackpad gesture at a point (or the cursor). pinch amount: scale change (0.5 = zoom
+        in 50%, negative = out); rotate amount: degrees; swipe needs direction. The rest are
+        system gestures done with hotkeys."""
+        if kind not in ("pinch", "rotate", "smart_zoom", "swipe"):
+            combo = backend.system_gesture_combo(kind)
+            if combo is None:
+                raise ToolError(f"{kind} is not available on this OS.")
+            with control.acting(None):
+                act.press_combo(parse_combo(combo))
+            return rt.done(f"{kind} done.", None, screenshot)
+        if kind in ("pinch", "rotate") and amount is None:
+            raise ToolError(f"{kind} needs amount.")
+        if kind == "swipe" and direction is None:
+            raise ToolError("swipe needs direction.")
+        if x is None or y is None:
+            gx, gy, on = rt.cursor_point()
+            target: Target | None = rt.last_target
+        else:
+            gx, gy, target, on = rt.point(x, y, display)
+        with control.acting(on):
+            act.gesture(kind, gx, gy, 1.0 if amount is None else amount, duration_ms, fingers,
+                        direction)
+        return rt.done(f"{kind} done.", target, screenshot)
+
+    @tool(action=True)
+    def run_sequence(steps: list[dict], screenshot: bool = True) -> Any:
+        """Run timed steps locally in one call (max 60 s). Step actions: key, key_down,
+        key_up, type, click, move, mouse_down, mouse_up, move_relative, scroll, wait,
+        screenshot. Example: [{"action":"key","combo":"w","hold_ms":500},
+        {"action":"wait","ms":100},{"action":"click","x":10,"y":20}]."""
+        parsed = parse_steps(steps)
+        points: dict[int, tuple[float, float]] = {}
+        overlay: int | None = rt.last_target if isinstance(rt.last_target, int) else None
+        for i, s in enumerate(parsed):
+            if hasattr(s, "x"):
+                gx, gy, _, on = rt.point(s.x, s.y, s.display)
+                points[i] = (gx, gy)
+                overlay = overlay or on
+        index = {id(s): i for i, s in enumerate(parsed)}
+
+        def perform(s: Any) -> Any:
+            held.touch()
+            p = points.get(index[id(s)])
+            match s.action:
+                case "key":
+                    act.press_combo(parse_combo(s.combo), s.repeat, s.hold_ms)
+                case "key_down":
+                    act.key_down(parse_combo(s.combo))
+                case "key_up":
+                    act.key_up(parse_combo(s.combo))
+                case "type":
+                    act.type_text(s.text, s.mode)
+                case "click":
+                    act.click(p[0], p[1], s.button, s.count)
+                case "move":
+                    act.move(p[0], p[1], s.duration_ms)
+                case "mouse_down":
+                    act.mouse_down(s.button)
+                case "mouse_up":
+                    act.mouse_up(s.button)
+                case "move_relative":
+                    backend.mouse_move_relative(s.dx, s.dy)
+                case "scroll":
+                    act.scroll(p[0], p[1], s.direction, s.amount, s.unit)
+                case "screenshot":
+                    return rt.shot(s.display)
+            return None
+
+        with control.acting(overlay):
+            shots = execute_sequence(parsed, perform, control, control.sleep_until,
+                                     time.perf_counter)
+        flat = [item for shot in shots for item in shot]
+        summary = f"Sequence done ({len(parsed)} steps)."
+        result = rt.done(summary, None, screenshot)
+        if isinstance(result, str):
+            return [result, *flat] if flat else result
+        return [result[0], *flat, *result[1:]]
+
+    # --- windows, apps, clipboard, accessibility --------------------------------
+
+    def window_display(window_id: str | None) -> int | None:
+        """Index of the display showing a window (None: the frontmost window)."""
+        windows = backend.list_windows()
+        w = next((w for w in windows if window_id is None or w.id == window_id), None)
+        if w is None:
+            return None
+        on = _containing(backend.displays(), w.bounds.x + w.bounds.width / 2,
+                         w.bounds.y + w.bounds.height / 2)
+        return on.index if on else None
+
+    @tool(action=True)
+    def focus_window(window_id: str, screenshot: bool = True) -> Any:
+        """Bring a window (id from list_windows) to the front."""
+        on = window_display(window_id)
+        with control.acting(on):
+            backend.focus_window(window_id)
+        return rt.done("Focused.", on, screenshot)
+
+    @tool(action=True)
+    def launch_app(name: str, screenshot: bool = True) -> Any:
+        """Launch or activate an application by name or path; the screenshot shows the
+        display of its front window."""
+        with control.acting(None):
+            backend.launch_app(name)
+        return rt.done(f"Launched {name}.", window_display(None), screenshot)
+
+    @tool(action=True)
+    def clipboard_set(text: str) -> str:
+        """Put text on the clipboard."""
+        with control.acting(None):
+            backend.clipboard_set(text)
+        return f"Clipboard set ({len(text)} characters)."
+
+    @tool(action=True)
+    def click_element(element_id: str, screenshot: bool = True) -> Any:
+        """Press a UI element by id from ui_tree (falls back to clicking its center)."""
+        el = rt.elements.get(element_id)
+        on = None
+        if el is not None:
+            c = _containing(backend.displays(), el.bounds.x + el.bounds.width / 2,
+                            el.bounds.y + el.bounds.height / 2)
+            on = c.index if c else None
+        with control.acting(on):
+            try:
+                backend.ui_press(element_id)
+            except Unsupported:  # only then: a failed press may still have happened
+                if el is None:
+                    raise
+                if el.hidden or on is None:
+                    raise ToolError(
+                        f"{element_id} cannot be pressed through Accessibility and is "
+                        f"{OUT_OF_VIEW}; scroll it into view, call ui_tree again and retry."
+                    ) from None
+                act.click(el.bounds.x + el.bounds.width / 2, el.bounds.y + el.bounds.height / 2)
+        return rt.done(f"Pressed {element_id}.", on, screenshot)
+
+    @tool(action=True)
+    def focus_element(element_id: str) -> str:
+        """Give keyboard focus to a UI element by id from ui_tree."""
+        with control.acting(None):
+            backend.ui_focus(element_id)
+        return f"Focused {element_id}."
+
+    @tool(action=True)
+    def release_all() -> str:
+        """Release every held key, mouse button and gamepad."""
+        released = held.release_all()
+        return "Released: " + (", ".join(released) if released else "nothing was held")
+
+    return server, rt

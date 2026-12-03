@@ -1,0 +1,38 @@
+[project]
+name = "computer-universal-access"
+version = "0.1.0"
+description = "MCP server that gives Claude Code computer-use style control of macOS and Windows"
+requires-python = ">=3.11"
+dependencies = [
+    "mcp>=2.3,<3",
+    "pillow>=13",
+    "pyobjc-framework-Quartz>=13.1; sys_platform == 'darwin'",
+    "pyobjc-framework-ScreenCaptureKit>=13.1; sys_platform == 'darwin'",
+    "pyobjc-framework-ApplicationServices>=13.1; sys_platform == 'darwin'",
+    "pyobjc-framework-Cocoa>=13.1; sys_platform == 'darwin'",
+]
+
+[project.scripts]
+cua-mcp = "cua.main:main"
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.8"]
+
+[build-system]
+requires = ["uv_build>=0.12.18,<0.13.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "cua"
+
+[tool.pytest.ini_options]
+addopts = '-m "not live"'
+testpaths = ["tests"]
+markers = ["live: drives the real Mac (mouse, keyboard, screen)"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]

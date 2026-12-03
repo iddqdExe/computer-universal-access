@@ -1,0 +1,143 @@
+"""In-memory backend used by tests and the stdio smoke test (CUA_BACKEND=fake)."""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Callable
+from typing import Literal
+
+from PIL import Image
+
+from .core.backend import (
+    BackendError,
+    GestureKind,
+    GesturePhase,
+    MouseButton,
+    ScrollPhase,
+    ScrollUnit,
+    UIElement,
+    WindowInfo,
+)
+from .core.geometry import Display, Rect, assign_indexes
+
+SYSTEM_GESTURES = {
+    "mission_control": "ctrl+up",
+    "app_expose": "ctrl+down",
+    "next_space": "ctrl+right",
+    "previous_space": "ctrl+left",
+    "show_desktop": "fn+f11",
+}
+
+
+class FakeBackend:
+    platform = "fake"
+
+    def __init__(self, displays: list[Display] | None = None) -> None:
+        default = [Display(0, "1", "Fake Display", Rect(0, 0, 1728, 1117), 2.0, True)]
+        self._displays = assign_indexes(displays or default)
+        self.calls: list[tuple] = []
+        self.on_key: Callable[[str, bool], None] | None = None
+        self.windows: list[WindowInfo] = []
+        self.elements: list[UIElement] = []
+        self.clipboard = ""
+        self.granted = {"accessibility": True, "screen_recording": True}
+        self._cursor = (0.0, 0.0)
+        self._trace = os.environ.get("CUA_FAKE_TRACE")
+
+    def set_displays(self, displays: list[Display]) -> None:
+        self._displays = assign_indexes(displays)
+
+    def _record(self, *call: object) -> None:
+        self.calls.append(call)
+        if self._trace:
+            with open(self._trace, "a", encoding="utf-8") as f:
+                f.write(" ".join(map(str, call)) + "\n")
+
+    def displays(self) -> list[Display]:
+        return list(self._displays)
+
+    def capture(self, display: Display) -> Image.Image:
+        return Image.new("RGB", display.pixel_size, (40, 40, 40))
+
+    def cursor(self) -> tuple[float, float]:
+        return self._cursor
+
+    def mouse_move(self, gx: float, gy: float, drag_button: MouseButton | None = None) -> None:
+        self._cursor = (gx, gy)
+        self._record("mouse_move", gx, gy, drag_button)
+
+    def mouse_button(
+        self, button: MouseButton, down: bool, gx: float, gy: float, click_count: int = 1
+    ) -> None:
+        self._cursor = (gx, gy)
+        self._record("mouse_button", button, down, gx, gy, click_count)
+
+    def mouse_move_relative(self, dx: int, dy: int) -> None:
+        self._cursor = (self._cursor[0] + dx, self._cursor[1] + dy)
+        self._record("mouse_move_relative", dx, dy)
+
+    def key(self, name: str, down: bool) -> None:
+        self._record("key", name, down)
+        if self.on_key:
+            self.on_key(name, down)
+
+    def type_unicode(self, text: str) -> None:
+        self._record("type_unicode", text)
+
+    def scroll(
+        self, gx: float, gy: float, dx: float, dy: float, unit: ScrollUnit, phase: ScrollPhase
+    ) -> None:
+        self._record("scroll", gx, gy, dx, dy, unit, phase)
+
+    def gesture(
+        self,
+        kind: GestureKind,
+        gx: float,
+        gy: float,
+        phase: GesturePhase,
+        value: float,
+        fingers: int = 2,
+        direction: str | None = None,
+    ) -> None:
+        self._record("gesture", kind, gx, gy, phase, value, fingers, direction)
+
+    def system_gesture_combo(self, name: str) -> str | None:
+        return SYSTEM_GESTURES.get(name)
+
+    def list_windows(self) -> list[WindowInfo]:
+        return list(self.windows)
+
+    def focus_window(self, window_id: str) -> None:
+        self._record("focus_window", window_id)
+
+    def launch_app(self, name: str) -> None:
+        self._record("launch_app", name)
+
+    def clipboard_get(self) -> str:
+        return self.clipboard
+
+    def clipboard_set(self, text: str) -> None:
+        self.clipboard = text
+        self._record("clipboard_set", len(text))
+
+    def ui_tree(
+        self, scope: Literal["window", "app"], interactive_only: bool, max_elements: int
+    ) -> list[UIElement]:
+        return self.elements[:max_elements]
+
+    def ui_press(self, element_id: str) -> None:
+        if not any(e.id == element_id for e in self.elements):
+            raise BackendError("Unknown element id; call ui_tree again.")
+        self._record("ui_press", element_id)
+
+    def ui_focus(self, element_id: str) -> None:
+        self._record("ui_focus", element_id)
+
+    def permissions(self) -> dict[str, bool]:
+        return dict(self.granted)
+
+    def open_permission_settings(self, name: str) -> None:
+        self._record("open_permission_settings", name)
+
+    def setup_hints(self) -> list[str]:
+        return ["Fake backend: nothing to set up."]
