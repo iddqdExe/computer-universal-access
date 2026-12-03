@@ -2,17 +2,18 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from PIL import Image
 
-from ..core.backend import GestureKind, GesturePhase, Unsupported, WindowInfo
+from ..core.backend import GestureKind, GesturePhase, UIElement, Unsupported, WindowInfo
 from ..core.geometry import Display
 from . import capture as _capture
 from . import displays as _displays
 from . import gestures as _gestures
 from . import permissions as _permissions
 from . import windows as _windows
+from .ax import AXTree
 from .input import Input
 
 
@@ -21,6 +22,7 @@ class MacBackend:
 
     def __init__(self) -> None:
         self._input = Input()
+        self._ax = AXTree()
         self.mouse_move = self._input.mouse_move
         self.mouse_button = self._input.mouse_button
         self.mouse_move_relative = self._input.mouse_move_relative
@@ -71,6 +73,17 @@ class MacBackend:
 
     def clipboard_set(self, text: str) -> None:
         _windows.clipboard_set(text)
+
+    def ui_tree(
+        self, scope: Literal["window", "app"], interactive_only: bool, max_elements: int
+    ) -> list[UIElement]:
+        return self._ax.tree(scope, interactive_only, max_elements)
+
+    def ui_press(self, element_id: str) -> None:
+        self._ax.press(element_id)
+
+    def ui_focus(self, element_id: str) -> None:
+        self._ax.focus(element_id)
 
     def permissions(self) -> dict[str, bool]:
         return _permissions.permissions()

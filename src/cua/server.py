@@ -16,7 +16,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from .config import Settings
 from .core.actionlog import ActionLog
 from .core.actions import Actions
-from .core.backend import Backend, BackendError, UIElement
+from .core.backend import Backend, BackendError, UIElement, Unsupported
 from .core.control import Control, Stopped
 from .core.geometry import (
     CoordinateError,
@@ -551,7 +551,7 @@ def build_server(
         with control.acting(on):
             try:
                 backend.ui_press(element_id)
-            except BackendError:
+            except Unsupported:  # only then: a failed press may still have happened
                 if el is None:
                     raise
                 act.click(el.bounds.x + el.bounds.width / 2, el.bounds.y + el.bounds.height / 2)

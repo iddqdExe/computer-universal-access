@@ -5,7 +5,7 @@ from mcp.client import Client
 from PIL import Image as PILImage
 
 from cua.config import Settings
-from cua.core.backend import BackendError, UIElement
+from cua.core.backend import BackendError, UIElement, Unsupported
 from cua.core.geometry import Rect, fit_size
 from cua.fake import FakeBackend
 from cua.server import build_server
@@ -148,7 +148,7 @@ async def test_click_element_falls_back_to_center(server, fake):
     fake.elements = [UIElement("e1", "AXButton", "OK", "", True, False, Rect(100, 100, 50, 20))]
 
     def broken(element_id):
-        raise BackendError("press not supported")
+        raise Unsupported("press not supported")
 
     fake.ui_press = broken
     async with Client(server) as c:
@@ -157,6 +157,21 @@ async def test_click_element_falls_back_to_center(server, fake):
         r = await c.call_tool("click_element", {"element_id": "e1", "screenshot": False})
     assert not r.is_error
     assert ("mouse_button", "left", True, 125, 110, 1) in fake.calls
+
+
+async def test_click_element_does_not_click_after_a_failed_press(server, fake):
+    """A press that errors may still have happened (e.g. it opened a modal dialog)."""
+    fake.elements = [UIElement("e1", "AXButton", "OK", "", True, False, Rect(100, 100, 50, 20))]
+
+    def failed(element_id):
+        raise BackendError("pressing e1 reported an error; it may still have worked")
+
+    fake.ui_press = failed
+    async with Client(server) as c:
+        await c.call_tool("ui_tree", {})
+        r = await c.call_tool("click_element", {"element_id": "e1", "screenshot": False})
+    assert r.is_error and "may still have worked" in text(r)
+    assert not [call for call in fake.calls if call[0] == "mouse_button"]
 
 
 async def test_zoom_returns_png(server):
