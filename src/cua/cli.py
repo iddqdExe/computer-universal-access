@@ -34,11 +34,13 @@ def make_backend() -> Any:
 
 def hand_back_main(stdin: TextIO | None = None) -> None:
     """A Claude Code hook: never writes to stdout (it would be read as a decision), never fails."""
-    from .core.handback import applies, default_dir, run_hook
+    from .core.handback import applies, default_dir, run_hook, turn_started
 
     try:
         event = json.loads((stdin or sys.stdin).read() or "null")
         directory = default_dir()
+        if turn_started(event, directory):
+            return
         if applies(event, directory):
             run_hook(event, make_backend(), directory)
     except BaseException as exc:  # SystemExit from make_backend included

@@ -5,7 +5,7 @@ import time
 import pytest
 
 from cua.core.backend import BackendError
-from cua.core.handback import HandBack, applies, run_hook
+from cua.core.handback import HandBack, applies, run_hook, turn_started
 from cua.fake import FakeBackend
 
 
@@ -41,19 +41,43 @@ def test_marking_again_keeps_what_a_prompt_remembered(fake, tmp_path):
     assert read(tmp_path, "s1")["restore_pid"] == 77
 
 
-def test_stop_brings_the_host_forward_and_ends_the_mark(fake, tmp_path):
-    write(tmp_path, "s1", host_pid=1000)
-    fake.front = 77
-    run_hook({"session_id": "s1", "hook_event_name": "Stop"}, fake, tmp_path)
-    assert fake.front == 1000 and not (tmp_path / "s1.json").exists()
-
-
-@pytest.mark.parametrize("event", ["PermissionRequest", "PreToolUse"])
-def test_a_prompt_remembers_the_app_in_front_and_brings_the_host_forward(fake, tmp_path, event):
+@pytest.mark.parametrize("event", ["Stop", "PermissionRequest", "PreToolUse"])
+def test_stop_and_prompts_remember_the_app_in_front_and_bring_the_host_forward(
+        fake, tmp_path, event):
     write(tmp_path, "s1", host_pid=1000)
     fake.front = 77
     run_hook({"session_id": "s1", "hook_event_name": event}, fake, tmp_path)
     assert fake.front == 1000 and read(tmp_path, "s1")["restore_pid"] == 77
+
+
+def test_an_agent_still_at_work_after_stop_gets_its_app_back(fake, tmp_path):
+    write(tmp_path, "s1", host_pid=1000)
+    fake.front = 77
+    run_hook({"session_id": "s1", "hook_event_name": "Stop"}, fake, tmp_path)
+    HandBack(fake, "s1", tmp_path).restore()  # a background agent's next computer call
+    assert fake.front == 77
+
+
+def test_a_new_prompt_from_the_user_ends_the_mark(fake, tmp_path):
+    write(tmp_path, "s1", host_pid=1000, restore_pid=77)
+    assert turn_started({"session_id": "s1", "hook_event_name": "UserPromptSubmit"}, tmp_path)
+    fake.front = 1000
+    HandBack(fake, "s1", tmp_path).restore()
+    assert not (tmp_path / "s1.json").exists()
+    assert not [c for c in fake.calls if c[0] == "activate_app"]
+
+
+@pytest.mark.parametrize("event", [
+    {"session_id": "s1", "hook_event_name": "Stop"},
+    {"session_id": "../s1", "hook_event_name": "UserPromptSubmit"},
+    {"hook_event_name": "UserPromptSubmit"},
+    [1],
+    None,
+])
+def test_other_events_do_not_end_the_mark(tmp_path, event):
+    write(tmp_path, "s1", host_pid=1000)
+    assert not turn_started(event, tmp_path)
+    assert (tmp_path / "s1.json").exists()
 
 
 def test_a_prompt_while_the_host_is_already_in_front_keeps_what_was_remembered(fake, tmp_path):

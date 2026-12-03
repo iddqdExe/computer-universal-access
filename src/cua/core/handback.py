@@ -1,9 +1,10 @@
 """Brings the app Claude Code runs in to the front when the agent needs the user.
 
-Claude Code hooks (Stop, PermissionRequest, PreToolUse) run `cua-mcp hand-back`. It acts
-only for a session whose controlling server has acted on this computer: that server leaves
-a marker file named after the session. After a prompt in the middle of a turn, the
-server's next tool call brings back the app that was in front before the prompt.
+Claude Code hooks (Stop, PermissionRequest, PreToolUse, UserPromptSubmit) run
+`cua-mcp hand-back`. It acts only for a session whose controlling server has acted on this
+computer since the user's last prompt: that server leaves a marker file named after the
+session, and the user's next prompt removes it. After the host came forward, the server's
+next tool call (an agent still at work) brings back the app that was in front before.
 """
 
 from __future__ import annotations
@@ -24,7 +25,9 @@ MAX_AGE_S = 24 * 3600  # a marker left by a session that died is ignored after t
 RESTORE_WAIT_S = 1.0
 _POLL_S = 0.05
 _SESSION = re.compile(r"[A-Za-z0-9_-]{1,128}")
-PROMPTS = frozenset({"PermissionRequest", "PreToolUse"})  # the user is about to be asked
+# The turn ended or the user is about to be asked: the host comes forward.
+HAND_BACK = frozenset({"Stop", "PermissionRequest", "PreToolUse"})
+NEW_PROMPT = "UserPromptSubmit"  # a new turn: what the last one did no longer counts
 
 
 def default_dir() -> Path:
@@ -119,21 +122,25 @@ def applies(event: Any, directory: Path) -> bool:
             and (directory / f"{event['session_id']}.json").exists())
 
 
+def turn_started(event: Any, directory: Path) -> bool:
+    """For the user's new prompt: remove the session's marker (no backend needed)."""
+    if not (isinstance(event, dict) and event.get("hook_event_name") == NEW_PROMPT
+            and valid_session(event.get("session_id"))):
+        return False
+    (directory / f"{event['session_id']}.json").unlink(missing_ok=True)
+    return True
+
+
 def run_hook(event: Any, backend: Backend, directory: Path) -> None:
     """The hook's side: one Claude Code hook event for the session it names."""
     if not isinstance(event, dict) or not valid_session(event.get("session_id")):
         return
     path = directory / f"{event['session_id']}.json"
     marker = _read(path)
-    if marker is None:
+    if marker is None or event.get("hook_event_name") not in HAND_BACK:
         return
-    name = event.get("hook_event_name")
-    if name == "Stop":
-        path.unlink(missing_ok=True)
-        backend.activate_app(marker.host_pid)
-    elif name in PROMPTS:
-        front = backend.front_app_pid()
-        if front is not None and front != marker.host_pid:
-            marker.restore_pid = front
-            _write(path, marker)
-        backend.activate_app(marker.host_pid)
+    front = backend.front_app_pid()
+    if front is not None and front != marker.host_pid:
+        marker.restore_pid = front  # kept until the user's next prompt removes the marker
+        _write(path, marker)
+    backend.activate_app(marker.host_pid)

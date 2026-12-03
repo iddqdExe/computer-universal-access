@@ -181,6 +181,10 @@ def test_hand_back_command_is_silent_and_succeeds_on_any_input(tmp_path):
     p = _hand_back(tmp_path, stop, CUA_FAKE_TRACE=str(trace))
     assert (p.returncode, p.stdout) == (0, b""), p.stderr
     assert "activate_app 1000" in trace.read_text().splitlines()
+    assert (marker_dir / "s1.json").exists()  # an agent still at work gets its app back
+    prompt = json.dumps({"session_id": "s1", "hook_event_name": "UserPromptSubmit"}).encode()
+    p = _hand_back(tmp_path, prompt)
+    assert (p.returncode, p.stdout) == (0, b""), p.stderr
     assert not (marker_dir / "s1.json").exists()
 
 
