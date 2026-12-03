@@ -452,3 +452,45 @@ async def test_region_with_a_non_finite_number_is_an_error(server):
     async with Client(server) as c:
         r = await c.call_tool("screenshot", {"display": 1, "region": [float("nan"), 0, 10, 10]})
     assert r.is_error and "region" in text(r)
+
+
+NOTES = WindowInfo("w7", "Notes", 42, "Ideas", Rect(100, 100, 800, 600))
+
+
+async def test_window_screenshot_frames_the_window_and_takes_clicks(server, fake):
+    fake.windows = [NOTES]
+    async with Client(server) as c:
+        r = await c.call_tool("screenshot", {"window": "w7"})
+        await c.call_tool("click", {"x": 0, "y": 0, "screenshot": False})
+    assert text(r).startswith('window "Ideas" of Notes on display 1, image 617x463')
+    assert "covered" not in text(r)
+    assert next(x for x in fake.calls if x[0] == "mouse_button")[3:5] == (100, 100)
+
+
+async def test_window_by_app_name_takes_its_front_window(server, fake):
+    back = WindowInfo("w8", "Notes", 42, "Old", Rect(900, 100, 300, 200))
+    fake.windows = [NOTES, back]
+    async with Client(server) as c:
+        r = await c.call_tool("screenshot", {"window": "notes"})
+    assert text(r).startswith('window "Ideas" of Notes')
+
+
+async def test_window_covered_by_another_says_so(server, fake):
+    fake.windows = [WindowInfo("w1", "Finder", 9, "Home", Rect(500, 300, 400, 300)), NOTES]
+    async with Client(server) as c:
+        r = await c.call_tool("screenshot", {"window": "w7"})
+    assert 'partly covered by Finder "Home"' in text(r)
+
+
+async def test_unknown_window_is_an_error(server, fake):
+    fake.windows = [NOTES]
+    async with Client(server) as c:
+        r = await c.call_tool("screenshot", {"window": "Safari"})
+    assert r.is_error and "call list_windows" in text(r)
+
+
+async def test_window_off_every_display_is_an_error(server, fake):
+    fake.windows = [WindowInfo("w9", "Ghost", 1, "Far", Rect(20000, 20000, 300, 200))]
+    async with Client(server) as c:
+        r = await c.call_tool("screenshot", {"window": "w9"})
+    assert r.is_error and "not on any display" in text(r)

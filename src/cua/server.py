@@ -100,6 +100,11 @@ def _containing(displays: list[Display], gx: float, gy: float) -> Display | None
     return next((d for d in displays if d.bounds.contains(gx, gy)), None)
 
 
+def _overlaps(a: Rect, b: Rect) -> bool:
+    o = a.intersection(b)
+    return o.width > 0 and o.height > 0
+
+
 @dataclass
 class Runtime:
     backend: Backend
@@ -224,8 +229,7 @@ class Runtime:
         fp = layout_fingerprint(ds)
         space = space_for_frame(region, ds, fp, detail)
         home = home_display(space.region, ds).index
-        touched = [d for d in ds if space.region.intersection(d.bounds).width > 0
-                   and space.region.intersection(d.bounds).height > 0]
+        touched = [d for d in ds if _overlaps(space.region, d.bounds)]
         img = composite([(d, self.backend.capture(d)) for d in touched], space)
         self.last_space["frame"] = space
         self.last_target = "frame"
@@ -374,10 +378,25 @@ def build_server(
         if window is not None:
             if display is not None or region is not None:
                 raise ToolError("Pass window alone, without display or region.")
-            raise ToolError("window is not supported yet.")
+            return window_shot(window, detail)
         if region is not None:
             return region_shot(display, region, detail)
         return rt.shot(display)
+
+    def window_shot(window: str, detail: Detail) -> list[Any]:
+        windows = backend.list_windows()  # front to back
+        i = next((i for i, w in enumerate(windows) if w.id == window), None)
+        if i is None:
+            name = window.casefold()
+            i = next((i for i, w in enumerate(windows) if w.app.casefold() == name), None)
+        if i is None:
+            raise ToolError(f'No window "{window}"; call list_windows for ids and app names.')
+        w = windows[i]
+        covers = [f'{o.app} "{o.title}"' for o in windows[:i]
+                  if _overlaps(o.bounds, w.bounds)]
+        note = f"; partly covered by {', '.join(covers)}" if covers else ""
+        return rt.shot_frame(w.bounds, detail,
+                             lambda home: f'window "{w.title}" of {w.app} on display {home}', note)
 
     def region_shot(display: Target | None, region: list[float], detail: Detail) -> list[Any]:
         if len(region) != 4 or region[2] <= 0 or region[3] <= 0:
