@@ -541,3 +541,67 @@ async def test_any_tool_call_keeps_the_computer_awake(server, fake):
         await c.call_tool("cursor_position", {})
         r = await c.call_tool("screenshot", {"display": 9})
     assert r.is_error and fake.awake == [True]
+
+
+NOTCHED = dataclasses.replace(MAIN, notch=Rect(772, 0, 184, 33))
+UNDER_NOTCH = (666, 10)  # screenshot pixels: global (864, 13), the middle of the notch
+
+
+@pytest.fixture
+def notched(tmp_path):
+    fake = FakeBackend([NOTCHED])
+    server, _ = build_server(fake, Settings("ctrl+alt+esc", 30.0, 0, tmp_path))
+    return server, fake
+
+
+def _presses(fake):
+    return [x for x in fake.calls if x[0] == "mouse_button"]
+
+
+@pytest.mark.parametrize("tool,args", [
+    ("click", {"x": UNDER_NOTCH[0], "y": UNDER_NOTCH[1]}),
+    ("drag", {"x1": 100, "y1": 100, "x2": UNDER_NOTCH[0], "y2": UNDER_NOTCH[1]}),
+    ("drag", {"x1": UNDER_NOTCH[0], "y1": UNDER_NOTCH[1], "x2": 100, "y2": 100}),
+    ("run_sequence", {"steps": [{"action": "click", "x": UNDER_NOTCH[0], "y": UNDER_NOTCH[1]}]}),
+])
+async def test_pressing_under_the_camera_notch_is_refused(notched, tool, args):
+    server, fake = notched
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {"display": 1})
+        r = await c.call_tool(tool, {**args, "screenshot": False})
+    assert r.is_error and "camera notch" in text(r) and not _presses(fake)
+
+
+@pytest.mark.parametrize("tool", ["click", "mouse_down"])
+async def test_pressing_with_the_cursor_under_the_notch_is_refused(notched, tool):
+    server, fake = notched
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {"display": 1})
+        moved = await c.call_tool("mouse_move", {"x": UNDER_NOTCH[0], "y": UNDER_NOTCH[1],
+                                                 "screenshot": False})
+        r = await c.call_tool(tool, {"screenshot": False} if tool == "click" else {})
+    assert not moved.is_error  # pointing there is harmless
+    assert r.is_error and "camera notch" in text(r) and not _presses(fake)
+
+
+async def test_clicking_beside_the_notch_works(notched):
+    server, fake = notched
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {"display": 1})
+        r = await c.call_tool("click", {"x": 760, "y": 10, "screenshot": False})
+    assert not r.is_error and _presses(fake)
+
+
+async def test_click_element_never_falls_back_to_a_click_under_the_notch(notched):
+    server, fake = notched
+    fake.elements = [UIElement("e1", "AXMenuBarItem", "Wi-Fi", "", True, False,
+                               Rect(850, 2, 28, 24))]
+
+    def broken(element_id):
+        raise Unsupported("press not supported")
+
+    fake.ui_press = broken
+    async with Client(server) as c:
+        await c.call_tool("ui_tree", {})
+        r = await c.call_tool("click_element", {"element_id": "e1", "screenshot": False})
+    assert r.is_error and "camera notch" in text(r) and not _presses(fake)

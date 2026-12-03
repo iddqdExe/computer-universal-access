@@ -56,6 +56,8 @@ OBSERVER_MESSAGE = (
 )
 LAYOUT_CHANGED = "Display layout changed since the last screenshot; take a new screenshot."
 OUT_OF_VIEW = "out of view (scroll to it)"
+# macOS pushes the cursor out from under the notch, so a press there lands beside it.
+NOTCH_MESSAGE = "is under the camera notch in the menu bar; nothing there can be clicked"
 STILL_WAIT_S = 1.5  # longest an action screenshot waits for animations to end
 
 INSTRUCTIONS = """\
@@ -100,6 +102,11 @@ def _notch_text(d: Display, fingerprint: str) -> str:
 
 def _containing(displays: list[Display], gx: float, gy: float) -> Display | None:
     return next((d for d in displays if d.bounds.contains(gx, gy)), None)
+
+
+def _under_notch(displays: list[Display], gx: float, gy: float) -> bool:
+    d = _containing(displays, gx, gy)
+    return d is not None and d.notch is not None and d.notch.contains(gx, gy)
 
 
 def _overlaps(a: Rect, b: Rect) -> bool:
@@ -158,17 +165,23 @@ class Runtime:
         return space_for_display(self._display(ds, target), fp), ds
 
     def point(
-        self, x: float, y: float, display: SpaceKey | None
+        self, x: float, y: float, display: SpaceKey | None, press: bool = False
     ) -> tuple[float, float, SpaceKey, int]:
-        """Global point, the space target used, and the display index it lands on."""
+        """Global point, the space target used, and the display index it lands on.
+        press: the point will be clicked, so it must not be under a camera notch."""
         space, ds = self.space(display)
         gx, gy = resolve_point(space, x, y, ds)
+        if press and _under_notch(ds, gx, gy):
+            raise ToolError(f"Point ({x:g}, {y:g}) {NOTCH_MESSAGE}")
         on = _containing(ds, gx, gy)
         return gx, gy, space.target, on.index if on else 1
 
-    def cursor_point(self) -> tuple[float, float, int]:
+    def cursor_point(self, press: bool = False) -> tuple[float, float, int]:
         gx, gy = self.backend.cursor()
-        on = _containing(self.backend.displays(), gx, gy)
+        ds = self.backend.displays()
+        if press and _under_notch(ds, gx, gy):
+            raise ToolError(f"The cursor {NOTCH_MESSAGE}; move it first.")
+        on = _containing(ds, gx, gy)
         return gx, gy, on.index if on else 1
 
     def screen_rect(self, rect: Rect, displays: list[Display], fp: str) -> str:
@@ -512,10 +525,10 @@ def build_server(
         """Click at a point (or at the cursor). count=2 double-click; modifiers e.g. ["cmd"]."""
         mods = parse_combo("+".join(modifiers)).modifiers if modifiers else ()
         if x is None or y is None:
-            gx, gy, on = rt.cursor_point()
+            gx, gy, on = rt.cursor_point(press=True)
             target: SpaceKey | None = rt.last_target
         else:
-            gx, gy, target, on = rt.point(x, y, display)
+            gx, gy, target, on = rt.point(x, y, display, press=True)
         with control.acting(on):
             act.click(gx, gy, button, count, mods)
         return rt.done("Clicked.", target, screenshot)
@@ -526,8 +539,8 @@ def build_server(
         button: Button = "left", duration_ms: Ms = 300, screenshot: bool = True,
     ) -> Any:
         """Press at (x1, y1), move to (x2, y2) and release."""
-        gx1, gy1, target, on = rt.point(x1, y1, display)
-        gx2, gy2, _, _ = rt.point(x2, y2, target)
+        gx1, gy1, target, on = rt.point(x1, y1, display, press=True)
+        gx2, gy2, _, _ = rt.point(x2, y2, target, press=True)  # released there: a click too
         with control.acting(on):
             act.drag((gx1, gy1), (gx2, gy2), button, duration_ms)
         return rt.done("Dragged.", target, screenshot)
@@ -535,7 +548,7 @@ def build_server(
     @tool(action=True)
     def mouse_down(button: Button = "left") -> str:
         """Press and hold a mouse button at the cursor (auto-released after 30 s idle)."""
-        _, _, on = rt.cursor_point()
+        _, _, on = rt.cursor_point(press=True)
         with control.acting(on):
             act.mouse_down(button)
         return f"{button} button down."
@@ -651,7 +664,7 @@ def build_server(
         overlay: int | None = rt.overlay_display()
         for i, s in enumerate(parsed):
             if hasattr(s, "x"):
-                gx, gy, _, on = rt.point(s.x, s.y, s.display)
+                gx, gy, _, on = rt.point(s.x, s.y, s.display, press=s.action == "click")
                 points[i] = (gx, gy)
                 overlay = overlay or on
         index = {id(s): i for i, s in enumerate(parsed)}
@@ -749,7 +762,11 @@ def build_server(
                         f"{element_id} cannot be pressed through Accessibility and is "
                         f"{OUT_OF_VIEW}; scroll it into view, call ui_tree again and retry."
                     ) from None
-                act.click(el.bounds.x + el.bounds.width / 2, el.bounds.y + el.bounds.height / 2)
+                cx, cy = el.bounds.x + el.bounds.width / 2, el.bounds.y + el.bounds.height / 2
+                if _under_notch(backend.displays(), cx, cy):
+                    raise ToolError(f"{element_id} cannot be pressed through Accessibility and "
+                                    f"{NOTCH_MESSAGE}.") from None
+                act.click(cx, cy)
         return rt.done(f"Pressed {element_id}.", on, screenshot)
 
     @tool(action=True)
