@@ -177,6 +177,32 @@ async def test_click_element_does_not_click_after_a_failed_press(server, fake):
     assert not [call for call in fake.calls if call[0] == "mouse_button"]
 
 
+async def test_ui_tree_marks_elements_scrolled_out_of_view(server, fake):
+    fake.elements = [
+        UIElement("e1", "AXButton", "Top", "", True, False, Rect(100, 100, 50, 20)),
+        UIElement("e2", "AXButton", "Deep", "", True, False, Rect(100, 900, 50, 20), hidden=True),
+    ]
+    async with Client(server) as c:
+        rows = text(await c.call_tool("ui_tree", {})).splitlines()
+    assert rows[0].startswith('e1 AXButton "Top" display 1')
+    assert rows[1] == 'e2 AXButton "Deep" out of view (scroll to it)'
+
+
+async def test_click_element_does_not_click_blindly_at_an_element_out_of_view(server, fake):
+    fake.elements = [
+        UIElement("e1", "AXButton", "Deep", "", True, False, Rect(100, 900, 50, 20), hidden=True)]
+
+    def unsupported(element_id):
+        raise Unsupported("press not supported")
+
+    fake.ui_press = unsupported
+    async with Client(server) as c:
+        await c.call_tool("ui_tree", {})
+        r = await c.call_tool("click_element", {"element_id": "e1", "screenshot": False})
+    assert r.is_error and "out of view" in text(r)
+    assert not [call for call in fake.calls if call[0] == "mouse_button"]
+
+
 async def test_zoom_returns_png(server):
     async with Client(server) as c:
         await c.call_tool("screenshot", {"display": 1})

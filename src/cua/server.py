@@ -49,6 +49,7 @@ OBSERVER_MESSAGE = (
     "Another Claude Code session controls this computer; only viewing tools work here."
 )
 LAYOUT_CHANGED = "Display layout changed since the last screenshot; take a new screenshot."
+OUT_OF_VIEW = "out of view (scroll to it)"
 STILL_WAIT_S = 1.5  # longest an action screenshot waits for animations to end
 
 INSTRUCTIONS = """\
@@ -349,7 +350,8 @@ def build_server(
             row += f' value="{e.value}"' if e.value else ""
             row += "" if e.enabled else " disabled"
             row += " focused" if e.focused else ""
-            rows.append(f"{row} {rt.screen_rect(e.bounds, ds, fp)}")
+            place = OUT_OF_VIEW if e.hidden else rt.screen_rect(e.bounds, ds, fp)
+            rows.append(f"{row} {place}")
         return "\n".join(rows) or "No elements."
 
     @tool(action=False)
@@ -603,6 +605,11 @@ def build_server(
             except Unsupported:  # only then: a failed press may still have happened
                 if el is None:
                     raise
+                if el.hidden or on is None:
+                    raise ToolError(
+                        f"{element_id} cannot be pressed through Accessibility and is "
+                        f"{OUT_OF_VIEW}; scroll it into view, call ui_tree again and retry."
+                    ) from None
                 act.click(el.bounds.x + el.bounds.width / 2, el.bounds.y + el.bounds.height / 2)
         return rt.done(f"Pressed {element_id}.", on, screenshot)
 

@@ -41,6 +41,8 @@ INTERACTIVE_ROLES = frozenset({
     "AXPopUpButton", "AXMenuButton", "AXMenuItem", "AXLink", "AXSlider", "AXIncrementor",
     "AXDisclosureTriangle", "AXSearchField",
 })  # fmt: skip
+CLIPPING_ROLES = frozenset({"AXWindow", "AXScrollArea"})  # content outside them is not shown
+UNCLIPPED_ROLES = frozenset({"AXMenu", "AXPopover"})  # these may hang outside their window
 MAX_DEPTH = 30
 MAX_VISITED = 5000  # web views can hold huge trees; stop walking after this many nodes
 VALUE_LIMIT = 80
@@ -116,14 +118,22 @@ class AXTree:
     def tree(self, scope: str, interactive_only: bool, max_elements: int) -> list[UIElement]:
         out: list[UIElement] = []
         elements: dict[str, object] = {}
-        stack = [(root, 0) for root in reversed(self._roots(scope))]
+        # Each entry carries the area its element can be seen in (None: unknown, so visible).
+        stack: list[tuple[object, int, Rect | None]] = [
+            (root, 0, None) for root in reversed(self._roots(scope))]
         visited = 0
         while stack and len(out) < max_elements and visited < MAX_VISITED:
-            element, depth = stack.pop()
+            element, depth, clip = stack.pop()
             visited += 1
             attrs = _attributes(element)
             role = str(attrs.get(kAXRoleAttribute) or "")
             bounds = _bounds(attrs)
+            if role in UNCLIPPED_ROLES:
+                clip = None
+            hidden = bounds is not None and clip is not None and not clip.contains(
+                bounds.x + bounds.width / 2, bounds.y + bounds.height / 2)
+            if bounds is not None and role in CLIPPING_ROLES:
+                clip = bounds if clip is None else clip.intersection(bounds)
             if bounds is not None and (not interactive_only or role in INTERACTIVE_ROLES):
                 eid = f"e{len(out) + 1}"
                 elements[eid] = element
@@ -136,10 +146,11 @@ class AXTree:
                     enabled=bool(attrs.get(kAXEnabledAttribute, True)),
                     focused=bool(attrs.get(kAXFocusedAttribute, False)),
                     bounds=bounds,
+                    hidden=hidden,
                 ))
             children = attrs.get(kAXChildrenAttribute)
             if depth < MAX_DEPTH and children:
-                stack.extend((child, depth + 1) for child in reversed(list(children)))
+                stack.extend((child, depth + 1, clip) for child in reversed(list(children)))
         with self._lock:
             self._elements = elements
         return out

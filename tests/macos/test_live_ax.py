@@ -1,6 +1,7 @@
 """Live tests for the accessibility tree of the frontmost app."""
 
 import pytest
+from AppKit import NSButton, NSMakeRect
 
 from cua.core.backend import BackendError
 from cua.macos.ax import INTERACTIVE_ROLES
@@ -76,3 +77,22 @@ def test_click_element_tool_presses_a_button_in_another_app(runtime, target):
     assert not r.is_error, r.content[0].text
     assert target.next_line(3) == "pressed"
     assert target.next_line(0.5) is None  # pressed once: no fallback click on top
+
+
+def _add_button(view, title, x, y):
+    button = NSButton.alloc().initWithFrame_(NSMakeRect(x, y, 120, 30))
+    button.setTitle_(title)
+    view.addSubview_(button)
+
+
+def test_ui_tree_marks_elements_outside_their_scroll_area_or_window(runtime, win):
+    doc = win.scroll_view.documentView()  # 5000 pt tall, scrolled to the top
+    _add_button(doc, "In View", 10, 10)
+    _add_button(doc, "Scrolled Away", 10, 3000)
+    _add_button(win.window.contentView(), "Past The Edge", 660, 450)  # window is 700 wide
+    pump(0.3)
+    by_name = {e.name: e for e in runtime.backend.ui_tree("window", True, 300)}
+    assert not by_name["In View"].hidden
+    assert not by_name[TestWindow.BUTTON_TITLE].hidden
+    assert by_name["Scrolled Away"].hidden
+    assert by_name["Past The Edge"].hidden

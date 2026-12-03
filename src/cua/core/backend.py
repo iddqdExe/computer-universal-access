@@ -51,6 +51,7 @@ class UIElement:
     enabled: bool
     focused: bool
     bounds: Rect
+    hidden: bool = False  # centre lies outside its window or a scroll area it is in
 
 
 class Backend(Protocol):

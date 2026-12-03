@@ -30,6 +30,14 @@ class Rect:
     def contains(self, x: float, y: float) -> bool:
         return self.x <= x < self.x + self.width and self.y <= y < self.y + self.height
 
+    def intersection(self, other: Rect) -> Rect:
+        """The overlap; zero width or height when the rects do not overlap."""
+        left = max(self.x, other.x)
+        top = max(self.y, other.y)
+        right = min(self.x + self.width, other.x + other.width)
+        bottom = min(self.y + self.height, other.y + other.height)
+        return Rect(left, top, max(0.0, right - left), max(0.0, bottom - top))
+
     def union(self, other: Rect) -> Rect:
         left = min(self.x, other.x)
         top = min(self.y, other.y)

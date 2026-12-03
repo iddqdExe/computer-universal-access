@@ -2,6 +2,7 @@ import pytest
 
 from cua.core.geometry import (
     CoordinateError,
+    Rect,
     assign_indexes,
     fit_size,
     layout_fingerprint,
@@ -61,3 +62,9 @@ def test_resolve_point_in_gap_of_all_space():
 def test_fingerprint_changes_when_display_removed():
     assert layout_fingerprint([MAIN, EXT_RIGHT]) != layout_fingerprint([MAIN])
     assert layout_fingerprint([MAIN, EXT_RIGHT]) == layout_fingerprint([EXT_RIGHT, MAIN])
+
+
+def test_intersection_of_rects():
+    assert Rect(0, 0, 100, 100).intersection(Rect(50, 60, 100, 100)) == Rect(50, 60, 50, 40)
+    empty = Rect(0, 0, 10, 10).intersection(Rect(20, 20, 5, 5))
+    assert empty.width == 0 and empty.height == 0 and not empty.contains(20, 20)
