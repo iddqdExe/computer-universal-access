@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import os
 import signal
-import sys
 import tempfile
 import threading
 from collections.abc import Callable
@@ -18,16 +17,14 @@ from typing import Any
 
 import anyio
 
+from .cli import log as _log
+from .cli import make_backend as _make_backend
 from .config import Settings, load_settings
 from .core.control import InstanceLock
 from .core.held import Watchdog
 from .server import Runtime, build_server
 
 LOCK_NAME = "computer-universal-access.lock"
-
-
-def _log(message: str) -> None:
-    print(f"cua: {message}", file=sys.stderr, flush=True)
 
 
 def watch_sigterm(on_term: Callable[[], None]) -> None:
@@ -49,22 +46,6 @@ def watch_sigterm(on_term: Callable[[], None]) -> None:
                 on_term()
 
     threading.Thread(target=watch, name="cua-sigterm", daemon=True).start()
-
-
-def _make_backend() -> Any:
-    if os.environ.get("CUA_BACKEND") == "fake":
-        from .fake import FakeBackend
-
-        return FakeBackend()
-    if sys.platform == "darwin":
-        try:
-            from .macos import MacBackend
-        except ImportError as exc:
-            _log(f"macOS backend is not available: {exc}")
-            sys.exit(1)
-        return MacBackend()
-    _log(f"platform {sys.platform} is not supported yet")
-    sys.exit(1)
 
 
 def _stop_appkit() -> None:

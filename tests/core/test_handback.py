@@ -5,7 +5,7 @@ import time
 import pytest
 
 from cua.core.backend import BackendError
-from cua.core.handback import HandBack, run_hook
+from cua.core.handback import HandBack, applies, run_hook
 from cua.fake import FakeBackend
 
 
@@ -127,3 +127,10 @@ def test_restore_without_a_marker_does_nothing(fake, tmp_path):
     fake.front = 1000
     HandBack(fake, "s1", tmp_path).restore()
     assert not [c for c in fake.calls if c[0] == "activate_app"]
+
+
+def test_a_hook_applies_only_to_a_session_with_a_marker(tmp_path):
+    write(tmp_path, "s1", host_pid=1000)
+    assert applies({"session_id": "s1", "hook_event_name": "Stop"}, tmp_path)
+    for event in ({"session_id": "s2"}, {"session_id": "../s1"}, {}, [1], None):
+        assert not applies(event, tmp_path)

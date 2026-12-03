@@ -113,6 +113,12 @@ class HandBack:
                 print(f"cua: could not update the session marker: {exc!r}", file=sys.stderr)
 
 
+def applies(event: Any, directory: Path) -> bool:
+    """Whether a hook event concerns a session with a marker (cheap: no backend needed)."""
+    return (isinstance(event, dict) and valid_session(event.get("session_id"))
+            and (directory / f"{event['session_id']}.json").exists())
+
+
 def run_hook(event: Any, backend: Backend, directory: Path) -> None:
     """The hook's side: one Claude Code hook event for the session it names."""
     if not isinstance(event, dict) or not valid_session(event.get("session_id")):

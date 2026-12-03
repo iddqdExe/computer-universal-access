@@ -53,3 +53,8 @@ def test_log_masks_window_titles_in_window_screenshot_captions(tmp_path):
     body = (Path(tmp_path) / "actions.log").read_text(encoding="utf-8")
     assert "Medical" not in body and "salary" not in body
     assert "<window screenshot: image 617x463>" in body
+
+
+def test_session_id_comes_from_claude_code():
+    assert load_settings({"CLAUDE_CODE_SESSION_ID": "abc-1"}).session_id == "abc-1"
+    assert load_settings({}).session_id is None
