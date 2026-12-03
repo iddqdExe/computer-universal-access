@@ -43,3 +43,13 @@ def test_log_masks_ui_tree_and_window_lists(tmp_path):
     for secret in ("4111", "Card", "salary"):
         assert secret not in body
     assert "<ui_tree: 2 lines>" in body and "<list_windows: 1 lines>" in body
+
+
+def test_log_masks_window_titles_in_window_screenshot_captions(tmp_path):
+    log = ActionLog(tmp_path)
+    log.record("screenshot", {"window": "w7", "detail": "normal"},
+               'window "Medical results" of Notes on display 1, image 617x463; '
+               'partly covered by Mail "Re: salary review"')
+    body = (Path(tmp_path) / "actions.log").read_text(encoding="utf-8")
+    assert "Medical" not in body and "salary" not in body
+    assert "<window screenshot: image 617x463>" in body

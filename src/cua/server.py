@@ -318,9 +318,9 @@ class Runtime:
         time.sleep(self.settings.settle_ms / 1000)
         if target == "frame":  # after an action the screenshot shows the whole display
             target = landed or self.frame_home or 1
-        if isinstance(target, int) and target > len(self.backend.displays()):
-            target = 1
         resolved: Target = target if target is not None else self.default_target()
+        if isinstance(resolved, int) and resolved > len(self.backend.displays()):
+            resolved = 1  # that display was unplugged
         try:
             return [message, *self.shot(resolved, self.settled_frames(resolved))]
         except BackendError as exc:  # the action itself already happened: never report it failed
@@ -644,7 +644,9 @@ def build_server(
         text: str, mode: Literal["unicode", "keys"] = "unicode",
         interval_ms: Annotated[int, Field(ge=0, le=1000)] = 0, screenshot: bool = True,
     ) -> Any:
-        """Type text. unicode works with any layout; keys presses US-layout keys (games)."""
+        """Type text. unicode works with any layout; keys presses US-layout keys (games).
+        A newline presses Return, which may send or submit; for a line break inside a chat
+        or form field press key("shift+enter") instead."""
         _within_a_minute(len(text) * interval_ms)
         with control.acting(rt.overlay_display()):
             act.type_text(text, mode, interval_ms)

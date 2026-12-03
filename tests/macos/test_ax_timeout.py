@@ -77,3 +77,20 @@ def test_a_walk_gives_up_once_the_app_has_kept_it_waiting_3_s(hung_app, monkeypa
     with pytest.raises(BackendError, match="Stuck is not answering"):
         tree.tree("app", False, 300)
     assert time.monotonic() - start < 4.0
+
+
+def test_two_unanswered_requests_end_a_walk_even_when_each_ends_a_hair_early(monkeypatch):
+    asked: list[object] = []
+
+    def unanswered(element):
+        asked.append(element)
+        time.sleep(ax.AX_TIMEOUT_S - 0.01)
+        return None
+
+    monkeypatch.setattr(ax, "_attributes", unanswered)
+    monkeypatch.setattr(ax, "_front_app", lambda: (1, "Stuck"))
+    tree = ax.AXTree()
+    monkeypatch.setattr(tree, "_roots", lambda pid, name, scope: [object()] * 4)
+    with pytest.raises(BackendError, match="Stuck is not answering"):
+        tree.tree("app", False, 300)
+    assert len(asked) == 2

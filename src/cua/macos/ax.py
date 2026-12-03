@@ -56,7 +56,9 @@ UNKNOWN_ID = "Unknown element id; call ui_tree again."
 # How long one request waits for an app to answer. macOS's own default differs between
 # versions (1.5 s here, 6 s on older ones), so it is set explicitly.
 AX_TIMEOUT_S = 1.5
-STALL_LIMIT_S = 3.0  # a walk gives up once unanswered requests have cost this much in all
+# A walk gives up at its second unanswered request (about 3 s), even when each one ends a
+# little before the timeout.
+STALL_LIMIT_S = AX_TIMEOUT_S * 1.5
 NOT_ANSWERING = ("{app} is not answering Accessibility requests (it may be busy or hung); "
                  "wait a moment and try again, or take a screenshot.")
 

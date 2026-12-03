@@ -830,3 +830,21 @@ async def test_a_view_only_server_still_refuses_release_all(fake, tmp_path):
     async with Client(server) as c:
         r = await c.call_tool("release_all", {})
     assert r.is_error and "Another Claude Code session" in text(r)
+
+
+# --- final review fixes ---------------------------------------------------------------
+
+
+async def test_type_text_says_a_newline_presses_return(server):
+    async with Client(server) as c:
+        tool = next(t for t in (await c.list_tools()).tools if t.name == "type_text")
+    assert "Return" in tool.description and "shift+enter" in tool.description
+
+
+async def test_an_action_after_its_display_was_unplugged_is_not_reported_failed(server, fake):
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {"display": 2})
+        fake.set_displays([MAIN])
+        r = await c.call_tool("type_text", {"text": "hi"})
+    assert not r.is_error, text(r)
+    assert r.content[1].text.startswith('display 1 "Built-in"')
