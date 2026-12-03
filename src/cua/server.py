@@ -7,11 +7,12 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import anyio
 from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from pydantic import Field
 
 from .config import Settings
 from .core.actionlog import ActionLog
@@ -38,10 +39,11 @@ from .core.imaging import (
     screen_still,
 )
 from .core.keys import KeyNameError, parse_combo
-from .core.sequence import parse_steps, precise_sleep_until
+from .core.sequence import MAX_SEQUENCE_MS, parse_steps, precise_sleep_until
 from .core.sequence import run_sequence as execute_sequence
 
 Target = int | Literal["all"]
+Ms = Annotated[int, Field(ge=0, le=MAX_SEQUENCE_MS)]  # one call may take a minute at most
 Button = Literal["left", "right", "middle"]
 Direction = Literal["up", "down", "left", "right"]
 
@@ -67,6 +69,11 @@ While you act, an orange frame and a menu bar icon show the user you are in cont
 left out of screenshots on purpose.
 The user can stop you with a hotkey; then tools fail with "Stopped by the user": ask the user
 before calling resume. Never type passwords or secrets."""
+
+
+def _within_a_minute(total_ms: int) -> None:
+    if total_ms > MAX_SEQUENCE_MS:
+        raise ToolError(f"That would take {total_ms} ms; one call may take {MAX_SEQUENCE_MS} ms.")
 
 
 def _n(v: float) -> int | float:
@@ -376,7 +383,7 @@ def build_server(
 
     @tool(action=True)
     def mouse_move(
-        x: float, y: float, display: Target | None = None, duration_ms: int = 0,
+        x: float, y: float, display: Target | None = None, duration_ms: Ms = 0,
         screenshot: bool = True,
     ) -> Any:
         """Move the mouse to a point of a screenshot (optionally smoothly over duration_ms)."""
@@ -388,7 +395,8 @@ def build_server(
     @tool(action=True)
     def click(
         x: float | None = None, y: float | None = None, display: Target | None = None,
-        button: Button = "left", count: int = 1, modifiers: list[str] | None = None,
+        button: Button = "left", count: Annotated[int, Field(ge=1, le=3)] = 1,
+        modifiers: list[str] | None = None,
         screenshot: bool = True,
     ) -> Any:
         """Click at a point (or at the cursor). count=2 double-click; modifiers e.g. ["cmd"]."""
@@ -405,7 +413,7 @@ def build_server(
     @tool(action=True)
     def drag(
         x1: float, y1: float, x2: float, y2: float, display: Target | None = None,
-        button: Button = "left", duration_ms: int = 300, screenshot: bool = True,
+        button: Button = "left", duration_ms: Ms = 300, screenshot: bool = True,
     ) -> Any:
         """Press at (x1, y1), move to (x2, y2) and release."""
         gx1, gy1, target, on = rt.point(x1, y1, display)
@@ -454,17 +462,22 @@ def build_server(
 
     @tool(action=True)
     def type_text(
-        text: str, mode: Literal["unicode", "keys"] = "unicode", interval_ms: int = 0,
-        screenshot: bool = True,
+        text: str, mode: Literal["unicode", "keys"] = "unicode",
+        interval_ms: Annotated[int, Field(ge=0, le=1000)] = 0, screenshot: bool = True,
     ) -> Any:
         """Type text. unicode works with any layout; keys presses US-layout keys (games)."""
+        _within_a_minute(len(text) * interval_ms)
         with control.acting(rt.last_target if isinstance(rt.last_target, int) else None):
             act.type_text(text, mode, interval_ms)
         return rt.done(f"Typed {len(text)} characters.", None, screenshot)
 
     @tool(action=True)
-    def key(combo: str, repeat: int = 1, hold_ms: int = 0, screenshot: bool = True) -> Any:
+    def key(
+        combo: str, repeat: Annotated[int, Field(ge=1, le=100)] = 1, hold_ms: Ms = 0,
+        screenshot: bool = True,
+    ) -> Any:
         """Press a key combo like "cmd+shift+4", "ctrl+c", "enter", "f5"."""
+        _within_a_minute(repeat * hold_ms)
         with control.acting(rt.last_target if isinstance(rt.last_target, int) else None):
             act.press_combo(parse_combo(combo), repeat, hold_ms)
         return rt.done(f"Pressed {combo}.", None, screenshot)
@@ -491,7 +504,7 @@ def build_server(
                       "app_expose", "show_desktop", "next_space", "previous_space"],
         x: float | None = None, y: float | None = None, display: Target | None = None,
         amount: float | None = None, direction: Direction | None = None, fingers: int = 2,
-        duration_ms: int = 400, screenshot: bool = True,
+        duration_ms: Ms = 400, screenshot: bool = True,
     ) -> Any:
         """Trackpad gesture at a point (or the cursor). pinch amount: scale change (0.5 = zoom
         in 50%, negative = out); rotate amount: degrees; swipe needs direction. The rest are

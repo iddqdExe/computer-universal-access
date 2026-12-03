@@ -230,6 +230,25 @@ async def test_instructions_say_the_frame_and_icon_are_left_out_of_screenshots()
     assert "left out of screenshots on purpose" in INSTRUCTIONS
 
 
+@pytest.mark.parametrize("tool,args", [
+    ("key", {"combo": "a", "hold_ms": -5}),
+    ("key", {"combo": "a", "hold_ms": 60_001}),
+    ("key", {"combo": "a", "repeat": 0}),
+    ("key", {"combo": "a", "repeat": 100, "hold_ms": 1000}),  # 100 s in total
+    ("click", {"x": 1, "y": 1, "count": 0}),
+    ("mouse_move", {"x": 1, "y": 1, "duration_ms": 600_000}),
+    ("drag", {"x1": 1, "y1": 1, "x2": 5, "y2": 5, "duration_ms": -1}),
+    ("gesture", {"kind": "pinch", "amount": 0.5, "duration_ms": 600_000}),
+    ("type_text", {"text": "a" * 200, "interval_ms": 1000}),  # 200 s in total
+])
+async def test_out_of_range_timings_are_rejected_before_any_input(server, fake, tool, args):
+    async with Client(server) as c:
+        r = await c.call_tool(tool, {**args, "screenshot": False})
+    assert r.is_error
+    inputs = ("key", "mouse_button", "mouse_move", "gesture", "type_unicode")
+    assert not [call for call in fake.calls if call[0] in inputs]
+
+
 async def test_zoom_returns_png(server):
     async with Client(server) as c:
         await c.call_tool("screenshot", {"display": 1})
