@@ -103,10 +103,10 @@ class HeldRegistry:
 
 
 class Watchdog:
-    """Background thread that keeps calling `registry.tick()`."""
+    """Background thread that keeps calling the given tick functions."""
 
-    def __init__(self, registry: HeldRegistry, interval_s: float = 0.1) -> None:
-        self._registry = registry
+    def __init__(self, *ticks: Callable[[], object], interval_s: float = 0.1) -> None:
+        self._ticks = ticks
         self._interval_s = interval_s
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, name="cua-watchdog", daemon=True)
@@ -120,4 +120,5 @@ class Watchdog:
 
     def _run(self) -> None:
         while not self._stop.wait(self._interval_s):
-            self._registry.tick()
+            for tick in self._ticks:
+                tick()

@@ -534,3 +534,10 @@ async def test_a_window_id_may_be_sent_as_a_number(server, fake):
     async with Client(server) as c:
         r = await c.call_tool("screenshot", {"window": 7})
     assert not r.is_error and text(r).startswith('window "Ideas" of Notes')
+
+
+async def test_any_tool_call_keeps_the_computer_awake(server, fake):
+    async with Client(server) as c:
+        await c.call_tool("cursor_position", {})
+        r = await c.call_tool("screenshot", {"display": 9})
+    assert r.is_error and fake.awake == [True]
