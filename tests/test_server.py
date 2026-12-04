@@ -939,7 +939,8 @@ async def test_a_view_only_server_never_marks(fake, tmp_path):
 
 def test_windows_instructions():
     text = " ".join(instructions("win32").split())
-    for part in ("cmd is the Windows key", "ctrl+c", "tray", "administrator"):
+    for part in ("cmd is the Windows key", "ctrl+c", "tray", "administrator",
+                 'list_windows shows the exe name in brackets', 'target="notepad"'):
         assert part in text
     for part in ("notch", "menu bar icon", "not with cmd"):
         assert part not in text
@@ -953,6 +954,20 @@ def test_mac_instructions_unchanged():
         "f8ab8623aae67b0a4d8c290bc5921199db99630b5b4986240670129333ddcd9d"
     )
     assert "camera notch" in INSTRUCTIONS and "(not with cmd)" in INSTRUCTIONS
+
+
+async def test_list_windows_shows_an_exe_name_that_differs_from_the_app_name(server, fake):
+    """On a Russian Windows Notepad is "Блокнот"; its exe name works as a target too."""
+    fake.windows = [
+        WindowInfo("10", "Блокнот", 7, "a.txt", Rect(100, 100, 600, 400), exe="notepad"),
+        WindowInfo("11", "Notepad", 8, "b.txt", Rect(100, 100, 600, 400), exe="notepad"),
+        WindowInfo("12", "Finder", 9, "Documents", Rect(100, 100, 600, 400)),  # as on a Mac
+    ]
+    async with Client(server) as c:
+        rows = text(await c.call_tool("list_windows", {})).splitlines()
+    assert [row.split(" — ")[0] for row in rows] == ["10 Блокнот (notepad)", "11 Notepad",
+                                                     "12 Finder"]
+    assert rows[2].startswith('12 Finder — "Documents" display 1 (')  # the Mac's row as before
 
 
 async def test_gesture_description_covers_windows(server):

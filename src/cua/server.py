@@ -128,6 +128,8 @@ A click on a window that is not active also activates it, so the click is not lo
 click, drag, mouse_down, scroll, type_text, key and run_sequence take an optional target (an
 app name or a window id from list_windows): if the input would go elsewhere, nothing is sent
 and the error says what is in front.
+Where an app name differs from its program's file, list_windows shows the exe name in brackets
+("Блокнот (notepad)"); a target and screenshot's window take it too: target="notepad".
 Menus: while a menu is open, hovering another menu title switches to it,
 and clicking the title of the open menu closes it.
 While you act, an orange frame shows the user you are in control and is left out of screenshots;
@@ -179,6 +181,14 @@ def _containing(displays: list[Display], gx: float, gy: float) -> Display | None
 def _under_notch(displays: list[Display], gx: float, gy: float) -> bool:
     d = _containing(displays, gx, gy)
     return d is not None and d.notch is not None and d.notch.contains(gx, gy)
+
+
+def _app_name(w: WindowInfo) -> str:
+    """The app's name, and its exe name in brackets where that differs ("Блокнот (notepad)"):
+    a target takes either. The Mac knows no exe name."""
+    if w.exe and w.exe.casefold() != w.app.casefold():
+        return f"{w.app} ({w.exe})"
+    return w.app
 
 
 def _covered_note(win: WindowInfo, above: list[WindowInfo], displays: list[Display]) -> str:
@@ -615,7 +625,7 @@ def build_server(
         """List visible windows with ids and their place in screenshot coordinates."""
         ds = backend.displays()
         fp = layout_fingerprint(ds)
-        rows = [f'{w.id} {w.app} — "{w.title}" {rt.screen_rect(w.bounds, ds, fp)}'
+        rows = [f'{w.id} {_app_name(w)} — "{w.title}" {rt.screen_rect(w.bounds, ds, fp)}'
                 for w in backend.list_windows()]
         return "\n".join(rows) or "No windows."
 
