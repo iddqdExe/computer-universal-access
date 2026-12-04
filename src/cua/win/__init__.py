@@ -9,6 +9,7 @@ from PIL import Image
 
 from ..core.backend import AppWindow, UIElement, WindowInfo
 from ..core.geometry import Display
+from . import apps as _apps
 from . import capture as _capture
 from . import clipboard, dpi, integrity
 from . import displays as _displays
@@ -54,6 +55,18 @@ class WinBackend:
 
     def focus_window(self, window_id: str) -> None:
         _windows.focus_window(window_id)
+
+    def launch_app(self, name: str) -> None:
+        _apps.launch_app(name)
+
+    def front_app_pid(self) -> int | None:
+        return _apps.front_app_pid()
+
+    def activate_app(self, pid: int) -> None:
+        _apps.activate_app(pid)
+
+    def host_app_pid(self) -> int | None:
+        return _apps.host_app_pid()
 
     def clipboard_get(self) -> str:
         return clipboard.get()

@@ -8,8 +8,8 @@ import pytest
 
 from cua.core.backend import BackendError
 
-MODULES = ["cua.win", "cua.win.api", "cua.win.dpi", "cua.win.integrity", "cua.win.procs",
-           "cua.win.testwindow", "cua.win.uia", "cua.win.windows"]
+MODULES = ["cua.win", "cua.win.api", "cua.win.apps", "cua.win.dpi", "cua.win.integrity",
+           "cua.win.procs", "cua.win.testwindow", "cua.win.uia", "cua.win.windows"]
 DLLS = ["user32", "gdi32", "kernel32", "shell32", "dwmapi", "shcore", "advapi32", "version",
         "ole32"]
 

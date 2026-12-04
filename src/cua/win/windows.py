@@ -167,10 +167,10 @@ def _info(raw: RawWindow, app: str, exe: str) -> WindowInfo:
     """WindowInfo of a window of any layer; the shell is asked about only for one above app
     windows."""
     layer = stack_layer(raw)
-    return to_info(raw, app, exe, layer, layer > 0 and is_shell(raw, layer, _shell_pid()))
+    return to_info(raw, app, exe, layer, layer > 0 and is_shell(raw, layer, shell_pid()))
 
 
-def _shell_pid() -> int | None:
+def shell_pid() -> int | None:
     """The shell's process: that of its desktop window; None if no shell runs."""
     desktop = api.user32.GetShellWindow()
     return (_pid(desktop) or None) if desktop else None

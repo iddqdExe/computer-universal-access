@@ -168,6 +168,16 @@ class PROCESSENTRY32W(Structure):
                 ("pcPriClassBase", LONG), ("dwFlags", DWORD), ("szExeFile", WCHAR * 260)]
 
 
+class SHELLEXECUTEINFOW(Structure):
+    # the x64 (and ARM64) layout, naturally aligned: 112 bytes, hProcess at 104 (shellapi.h packs
+    # it to 1 byte only for 32-bit Windows)
+    _fields_ = [("cbSize", DWORD), ("fMask", ULONG), ("hwnd", HWND), ("lpVerb", LPCWSTR),
+                ("lpFile", LPCWSTR), ("lpParameters", LPCWSTR), ("lpDirectory", LPCWSTR),
+                ("nShow", INT), ("hInstApp", HINSTANCE), ("lpIDList", LPVOID),
+                ("lpClass", LPCWSTR), ("hkeyClass", HANDLE), ("dwHotKey", DWORD),
+                ("hIconOrMonitor", HANDLE), ("hProcess", HANDLE)]
+
+
 class MSG(Structure):
     _fields_ = [("hwnd", HWND), ("message", UINT), ("wParam", WPARAM), ("lParam", LPARAM),
                 ("time", DWORD), ("pt", POINT), ("lPrivate", DWORD)]
@@ -266,6 +276,7 @@ _PROTOTYPES: dict[str, dict[str, tuple[Any, ...]]] = {
         "GetClipboardData": (HANDLE, UINT),
         "SetClipboardData": (HANDLE, UINT, HANDLE),
         "IsClipboardFormatAvailable": (BOOL, UINT),
+        "WaitForInputIdle": (DWORD, HANDLE, DWORD),
     },
     "gdi32": {
         "CreateSolidBrush": (HBRUSH, COLORREF),
@@ -298,8 +309,16 @@ _PROTOTYPES: dict[str, dict[str, tuple[Any, ...]]] = {
         "GetProcessTimes": (BOOL, HANDLE, POINTER(FILETIME), POINTER(FILETIME),
                             POINTER(FILETIME), POINTER(FILETIME)),
         "QueryFullProcessImageNameW": (BOOL, HANDLE, DWORD, LPCWSTR, POINTER(DWORD)),
+        "CreateToolhelp32Snapshot": (HANDLE, DWORD, DWORD),
+        "Process32FirstW": (BOOL, HANDLE, POINTER(PROCESSENTRY32W)),
+        "Process32NextW": (BOOL, HANDLE, POINTER(PROCESSENTRY32W)),
+        # LPCWSTR: the buffer it writes the path to; LPVOID: where the file name starts (NULL)
+        "SearchPathW": (DWORD, LPCWSTR, LPCWSTR, LPCWSTR, DWORD, LPCWSTR, LPVOID),
+        "GetProcessId": (DWORD, HANDLE),
     },
-    "shell32": {},
+    "shell32": {
+        "ShellExecuteExW": (BOOL, POINTER(SHELLEXECUTEINFOW)),
+    },
     "dwmapi": {
         "DwmSetWindowAttribute": (HRESULT, HWND, DWORD, LPVOID, DWORD),
         "DwmGetWindowAttribute": (HRESULT, HWND, DWORD, LPVOID, DWORD),
@@ -323,6 +342,7 @@ _PROTOTYPES: dict[str, dict[str, tuple[Any, ...]]] = {
     "ole32": {
         "CoInitializeEx": (HRESULT, LPVOID, DWORD),
         "CoIncrementMTAUsage": (HRESULT, POINTER(HANDLE)),  # its cookie is a handle
+        "CoUninitialize": (None,),
     },
 }
 
@@ -358,9 +378,11 @@ def checked(function: Callable[..., T], *args: Any) -> T:
     return check(function(*args), function.__name__)
 
 
-def error(what: str) -> BackendError:
-    """BackendError naming a call that failed just now and the Windows error it set."""
-    code = ctypes.get_last_error()
+def error(what: str, code: int | None = None) -> BackendError:
+    """BackendError naming a call that failed and the Windows error it set: code, else the error
+    of this thread's last call (a call made on another thread passes the error it read there)."""
+    if code is None:
+        code = ctypes.get_last_error()
     if not code:
         return BackendError(f"{what} failed")
     return BackendError(f"{what} failed: {ctypes.FormatError(code).strip()} (error {code})")
