@@ -1,13 +1,19 @@
 """A tiny AppKit app run as a separate process for cross-process tests.
 
 It shows one window with a button, prints "ready" once on screen and
-"pressed" on every press of the button. A second button fades the window from
-white to dark grey over ANIMATION_S, printing "animating" and "animated". A third
+"pressed" on every press of the button. With --windows N it shows N windows titled
+"<title> 1".."<title> N" in a cascade, whose buttons print "pressed 1".."pressed N";
+--title names them and --dx moves the first window right of the screen centre.
+A second button fades the window from white to dark grey over ANIMATION_S, printing
+"animating" and "animated". A plain area right of the buttons prints "clicked" ("clicked k")
+on a mouse down; like a Finder list it takes no first click in an inactive window. A third
 one turns it dark grey at once, but only DELAY_S after the press, printing "scheduled"
 and "changed". Its menu bar has two menus, "Alpha" and "Beta", for menu-tracking tests.
 """
 
 from __future__ import annotations
+
+import argparse
 
 import objc
 from AppKit import (
@@ -22,6 +28,7 @@ from AppKit import (
     NSObject,
     NSScreen,
     NSTimer,
+    NSView,
     NSWindow,
     NSWindowStyleMaskTitled,
 )
@@ -34,6 +41,7 @@ ANIMATION_S = 0.8
 DELAY_TITLE = "Later"
 DELAY_S = 0.5  # like a window that opens a moment after a shortcut
 MENUS = {"Alpha": ["One", "Two"], "Beta": ["Three", "Four"]}
+PAD = (310, 80, 80, 40)  # x, y (from the bottom), width, height in the 400x200 content
 
 
 class _Target(NSObject):
@@ -43,10 +51,11 @@ class _Target(NSObject):
             return None
         self.window = None
         self.ticks = 0
+        self.label = "pressed"
         return self
 
     def pressed_(self, sender):
-        print("pressed", flush=True)
+        print(self.label, flush=True)
 
     def animate_(self, sender):
         print("animating", flush=True)
@@ -72,6 +81,13 @@ class _Target(NSObject):
             print("animated", flush=True)
 
 
+class _Pad(NSView):
+    """Takes no first mouse (the NSView default): a click while inactive only activates."""
+
+    def mouseDown_(self, event):
+        print(self.label, flush=True)
+
+
 def _main_menu():
     bar = NSMenu.alloc().init()
     for title, items in (("cua-target", []), *MENUS.items()):
@@ -84,37 +100,52 @@ def _main_menu():
     return bar
 
 
+def _button(window, title, target, action, y) -> None:
+    button = NSButton.alloc().initWithFrame_(NSMakeRect(100, y, 200, 40))
+    button.setTitle_(title)
+    button.setTarget_(target)
+    button.setAction_(action)
+    window.contentView().addSubview_(button)
+
+
+def _window(title: str, x: float, y: float, label: str):
+    w, h = 400, 200
+    window = NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(
+        NSMakeRect(x, y, w, h), NSWindowStyleMaskTitled, NSBackingStoreBuffered, False,
+    )
+    window.setTitle_(title)
+    target = _Target.alloc().init()
+    target.label = label
+    _button(window, BUTTON_TITLE, target, "pressed:", 80)
+    window.setBackgroundColor_(NSColor.whiteColor())
+    target.window = window
+    _button(window, ANIMATE_TITLE, target, "animate:", 30)
+    _button(window, DELAY_TITLE, target, "later:", 130)
+    pad = _Pad.alloc().initWithFrame_(NSMakeRect(PAD[0], PAD[1], PAD[2], PAD[3]))
+    pad.label = label.replace("pressed", "clicked")
+    window.contentView().addSubview_(pad)
+    window.makeKeyAndOrderFront_(None)
+    return window, target
+
+
 def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--title", default=TITLE)
+    parser.add_argument("--windows", type=int, default=1)
+    parser.add_argument("--dx", type=float, default=0.0)
+    args = parser.parse_args()
     app = NSApplication.sharedApplication()
     app.setActivationPolicy_(NSApplicationActivationPolicyRegular)
     app.setMainMenu_(_main_menu())
     frame = NSScreen.mainScreen().frame()
-    w, h = 400, 200
-    window = NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(
-        NSMakeRect(frame.origin.x + (frame.size.width - w) / 2,
-                   frame.origin.y + (frame.size.height - h) / 2, w, h),
-        NSWindowStyleMaskTitled, NSBackingStoreBuffered, False,
-    )
-    window.setTitle_(TITLE)
-    target = _Target.alloc().init()
-    button = NSButton.alloc().initWithFrame_(NSMakeRect(100, 80, 200, 40))
-    button.setTitle_(BUTTON_TITLE)
-    button.setTarget_(target)
-    button.setAction_("pressed:")
-    window.contentView().addSubview_(button)
-    window.setBackgroundColor_(NSColor.whiteColor())
-    target.window = window
-    animate = NSButton.alloc().initWithFrame_(NSMakeRect(100, 30, 200, 40))
-    animate.setTitle_(ANIMATE_TITLE)
-    animate.setTarget_(target)
-    animate.setAction_("animate:")
-    window.contentView().addSubview_(animate)
-    later = NSButton.alloc().initWithFrame_(NSMakeRect(100, 130, 200, 40))
-    later.setTitle_(DELAY_TITLE)
-    later.setTarget_(target)
-    later.setAction_("later:")
-    window.contentView().addSubview_(later)
-    window.makeKeyAndOrderFront_(None)
+    x = frame.origin.x + (frame.size.width - 400) / 2 + args.dx
+    y = frame.origin.y + (frame.size.height - 200) / 2
+    keep = []  # the windows' targets must outlive this function
+    for k in range(1, args.windows + 1):
+        single = args.windows == 1
+        keep.append(_window(args.title if single else f"{args.title} {k}",
+                            x + 40 * (k - 1), y - 40 * (k - 1),
+                            "pressed" if single else f"pressed {k}"))
     app.finishLaunching()
     print("ready", flush=True)
     app.run()
