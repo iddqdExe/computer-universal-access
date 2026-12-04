@@ -195,7 +195,7 @@ def test_stop_removes_the_icon_the_hotkey_and_the_frames(make_ui):
     api.user32.UnregisterHotKey(None, 1)
 
 
-def test_the_label_font_has_every_character_of_the_label():
+def test_the_label_font_has_every_character_of_the_labels():
     font = win_ui._font(26)
     assert font.path.lower().endswith("segoeuib.ttf")
 
@@ -205,5 +205,5 @@ def test_the_label_font_has_every_character_of_the_label():
         return image.tobytes()
 
     missing = glyph("\U000F0000")  # a private use character no font has
-    label = overlay_label("Ctrl+Alt+Esc")
-    assert [ch for ch in sorted(set(label)) if not ch.isspace() and glyph(ch) == missing] == []
+    labels = overlay_label("Ctrl+Alt+Esc") + win_ui.TRAY_STOP_LABEL + win_ui.CONTROL_LABEL
+    assert [ch for ch in sorted(set(labels)) if not ch.isspace() and glyph(ch) == missing] == []

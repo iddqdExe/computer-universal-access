@@ -53,6 +53,10 @@ _FONTS = ("segoeuib.ttf", "arialbd.ttf")  # Segoe UI Bold, else Arial Bold: both
 START_TIMEOUT_S = 2.0
 STOP_TIMEOUT_S = 2.0
 CHECK_TITLE = "computer-universal-access"
+# The frame's label when the stop hotkey is not registered: the tray icon's menu stops, if the
+# icon is there (overlay_label names the hotkey).
+TRAY_STOP_LABEL = "● Claude управляет · меню значка в трее — остановить"
+CONTROL_LABEL = "● Claude управляет"
 
 WM_NULL, WM_DESTROY, WM_CLOSE, WM_CONTEXTMENU = 0x0000, 0x0002, 0x0010, 0x007B
 WM_DISPLAYCHANGE, WM_TIMER, WM_HOTKEY = 0x007E, 0x0113, 0x0312
@@ -152,6 +156,14 @@ def icon_image(state: State, size: int) -> Image.Image:
         else:
             draw.ellipse(box, outline=fill, width=big // 8)
     return image.resize((size, size), Image.Resampling.BOX)  # each pixel: the mean of 4 x 4
+
+
+def frame_label(hotkey: str, hotkey_ok: bool, tray_ok: bool) -> str:
+    """The frame's label: the stop hotkey only while it is registered (another app may hold it),
+    else the tray icon's menu while the icon is there."""
+    if hotkey_ok:
+        return overlay_label(hotkey)
+    return TRAY_STOP_LABEL if tray_ok else CONTROL_LABEL
 
 
 def menu_items(state: State, label: str) -> list[MenuItem]:
@@ -545,7 +557,8 @@ class WinUI:
                     _log(f"the frame is not shown: Windows cannot leave it out of screenshots "
                          f"({reason})")
                 return None
-            _paint(hwnd, x, y, overlay_image(width, height, overlay_label(self._label), scale))
+            label = frame_label(self._label, self.hotkey_ok, self.tray_ok)
+            _paint(hwnd, x, y, overlay_image(width, height, label, scale))
         except BaseException:
             user32.DestroyWindow(hwnd)
             raise

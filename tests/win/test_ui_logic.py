@@ -7,6 +7,7 @@ import pytest
 
 from cua.config import load_settings
 from cua.core.control import Control
+from cua.core.geometry import Display, Rect
 from cua.core.held import HeldRegistry
 from cua.core.indicator import MENU_CHECK, MENU_RESUME, MENU_STOP, STATUS_TEXT
 from cua.core.keys import parse_combo
@@ -283,3 +284,21 @@ def test_a_stopped_ui_leaves_no_hotkey_for_check_setup_to_list(fake_dll):
 def test_a_ui_gone_without_stop_reports_the_hotkey_lost(fake_dll):
     indicator, backend = stopping_ui(fake_dll, stopped=False)
     assert (indicator.hotkey_ok, backend.hotkey_ok) == (False, False)
+
+
+def test_the_frame_names_the_stop_hotkey_only_when_it_is_registered(fake_dll, monkeypatch):
+    """A hotkey another app holds would not stop anything: the frame names the tray icon's
+    menu instead, or nothing when the icon is not there either."""
+    fake_dll("user32", CreateWindowExW=lambda *args: 77,
+             SetWindowDisplayAffinity=lambda hwnd, affinity: 1)
+    labels = []
+    monkeypatch.setattr(ui, "overlay_image",
+                        lambda width, height, label, scale: labels.append(label))
+    monkeypatch.setattr(ui, "_paint", lambda *args: None)
+    indicator = ui.WinUI(Control(HeldRegistry()), load_settings({}), StubBackend())
+    display = Display(1, "1", "Main", Rect(0, 0, 800, 600), 1.0, True)
+    for registered, in_tray in ((True, True), (False, True), (False, False)):
+        indicator.hotkey_ok, indicator.tray_ok = registered, in_tray
+        indicator._make_frame(display, 1.0)
+    assert labels == [LABEL, "● Claude управляет · меню значка в трее — остановить",
+                      "● Claude управляет"]
