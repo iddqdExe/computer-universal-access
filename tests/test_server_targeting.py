@@ -1,0 +1,176 @@
+"""Input lands where the agent aimed: activate-and-click, who got the input, the target check."""
+
+import pytest
+from mcp.client import Client
+
+from cua.config import Settings
+from cua.core.backend import UIElement, Unsupported, WindowInfo
+from cua.core.geometry import Rect
+from cua.fake import FakeBackend
+from cua.server import INSTRUCTIONS, build_server
+from tests.core.conftest import MAIN
+
+pytestmark = pytest.mark.anyio
+
+DOCS = WindowInfo("11", "Finder", 9, "Documents", Rect(100, 100, 600, 400))
+NOTES = WindowInfo("21", "Notes", 42, "Ideas", Rect(800, 300, 600, 400))
+IN_DOCS = (150, 150)
+IN_NOTES = (900, 400)
+
+
+@pytest.fixture
+def fake():
+    return FakeBackend([MAIN])
+
+
+@pytest.fixture
+def built(fake, tmp_path):
+    return build_server(fake, Settings("ctrl+alt+esc", 30.0, 0, tmp_path))
+
+
+@pytest.fixture
+def server(built):
+    return built[0]
+
+
+@pytest.fixture
+def runtime(built):
+    return built[1]
+
+
+def text(result):
+    return result.content[0].text
+
+
+async def px(c, runtime, gx, gy):
+    """Pixels of a display-1 screenshot for a global point."""
+    if 1 not in runtime.last_space:
+        await c.call_tool("screenshot", {"display": 1})
+    x, y = runtime.last_space[1].from_global(gx, gy)
+    return {"x": x, "y": y}
+
+
+def calls(fake, name):
+    return [i for i, c in enumerate(fake.calls) if c[0] == name]
+
+
+def first_press(fake):
+    return next(i for i, c in enumerate(fake.calls) if c[0] == "mouse_button" and c[2])
+
+
+async def test_a_click_on_a_window_without_focus_raises_it_first(server, runtime, fake):
+    fake.windows, fake.front = [NOTES, DOCS], 42
+    async with Client(server) as c:
+        r = await c.call_tool("click", {**await px(c, runtime, *IN_DOCS), "screenshot": False})
+    assert text(r) == 'Clicked → Finder "Documents" (brought it to the front first).'
+    assert fake.calls.index(("focus_window", "11")) < first_press(fake)
+
+
+async def test_a_click_on_the_active_window_only_clicks(server, runtime, fake):
+    fake.windows, fake.front = [DOCS, NOTES], 9
+    async with Client(server) as c:
+        r = await c.call_tool("click", {**await px(c, runtime, *IN_DOCS), "screenshot": False})
+    assert text(r) == 'Clicked → Finder "Documents".'
+    assert calls(fake, "focus_window") == []
+
+
+async def test_a_double_click_in_a_background_window_raises_it_once(server, runtime, fake):
+    fake.windows, fake.front = [NOTES, DOCS], 42
+    async with Client(server) as c:
+        r = await c.call_tool("click", {**await px(c, runtime, *IN_DOCS), "count": 2,
+                                        "screenshot": False})
+    assert not r.is_error
+    assert len(calls(fake, "focus_window")) == 1
+    assert len([c for c in fake.calls if c[0] == "mouse_button" and c[2]]) == 2
+
+
+async def test_a_cmd_click_does_not_raise(server, runtime, fake):
+    fake.windows, fake.front = [NOTES, DOCS], 42
+    async with Client(server) as c:
+        r = await c.call_tool("click", {**await px(c, runtime, *IN_DOCS), "modifiers": ["cmd"],
+                                        "screenshot": False})
+    assert text(r) == 'Clicked → Finder "Documents".'
+    assert calls(fake, "focus_window") == []
+
+
+async def test_drag_raises_the_window_under_the_press_point(server, runtime, fake):
+    fake.windows, fake.front = [NOTES, DOCS], 42
+    async with Client(server) as c:
+        a = await px(c, runtime, *IN_DOCS)
+        b = await px(c, runtime, 400, 300)
+        r = await c.call_tool("drag", {"x1": a["x"], "y1": a["y"], "x2": b["x"], "y2": b["y"],
+                                       "screenshot": False})
+    assert text(r).startswith('Dragged → Finder "Documents" (brought')
+    assert fake.calls.index(("focus_window", "11")) < first_press(fake)
+
+
+async def test_click_element_fallback_raises_the_window_first(server, fake):
+    fake.windows, fake.front = [NOTES, DOCS], 42
+    fake.elements = [UIElement("e1", "AXButton", "OK", "", True, False, Rect(140, 140, 50, 20))]
+
+    def broken(element_id):
+        raise Unsupported("press not supported")
+
+    fake.ui_press = broken
+    async with Client(server) as c:
+        await c.call_tool("ui_tree", {})
+        r = await c.call_tool("click_element", {"element_id": "e1", "screenshot": False})
+    assert '→ Finder "Documents"' in text(r)
+    assert fake.calls.index(("focus_window", "11")) < first_press(fake)
+
+
+async def test_click_element_through_accessibility_names_the_front_window(server, fake):
+    fake.windows, fake.front = [DOCS], 9
+    fake.elements = [UIElement("e1", "AXButton", "OK", "", True, False, Rect(140, 140, 50, 20))]
+    async with Client(server) as c:
+        await c.call_tool("ui_tree", {})
+        r = await c.call_tool("click_element", {"element_id": "e1", "screenshot": False})
+    assert text(r) == 'Pressed e1 → Finder "Documents".'
+
+
+@pytest.mark.parametrize("tool, args, expected", [
+    ("type_text", {"text": "hello"}, 'Typed 5 characters → Finder "Documents".'),
+    ("key", {"combo": "cmd+v"}, 'Pressed cmd+v → Finder "Documents".'),
+    ("key_down", {"combo": "shift"}, 'Holding shift → Finder "Documents".'),
+    ("mouse_move_relative", {"dx": 5, "dy": 0}, 'Moved → Finder "Documents".'),
+])
+async def test_keyboard_actions_name_the_front_window(server, fake, tool, args, expected):
+    fake.windows, fake.front = [DOCS, NOTES], 9
+    async with Client(server) as c:
+        if tool in ("type_text", "key"):
+            args = {**args, "screenshot": False}
+        r = await c.call_tool(tool, args)
+        if tool == "key_down":
+            released = await c.call_tool("key_up", {"combo": "shift"})
+            assert text(released) == 'Released shift → Finder "Documents".'
+    assert text(r) == expected
+
+
+async def test_pointer_actions_name_the_window_under_the_point(server, runtime, fake):
+    fake.windows, fake.front = [DOCS, NOTES], 9
+    async with Client(server) as c:
+        p = await px(c, runtime, *IN_NOTES)
+        moved = await c.call_tool("mouse_move", {**p, "screenshot": False})
+        scrolled = await c.call_tool("scroll", {**p, "direction": "down", "screenshot": False})
+        down = await c.call_tool("mouse_down", {})
+        up = await c.call_tool("mouse_up", {})
+        pinched = await c.call_tool("gesture", {"kind": "pinch", **p, "amount": 0.5,
+                                                "screenshot": False})
+    assert text(moved) == 'Moved → Notes "Ideas".'
+    assert text(scrolled) == 'Scrolled → Notes "Ideas".'
+    assert text(down) == 'left button down → Notes "Ideas".'
+    assert text(up) == 'left button up → Notes "Ideas".'
+    assert text(pinched) == 'pinch done → Notes "Ideas".'
+    assert calls(fake, "focus_window") == []
+
+
+async def test_nothing_is_named_when_the_front_app_is_unknown(server, runtime, fake):
+    async with Client(server) as c:
+        r = await c.call_tool("click", {**await px(c, runtime, *IN_DOCS), "screenshot": False})
+    assert text(r) == "Clicked."
+    assert calls(fake, "focus_window") == []
+
+
+def test_instructions_say_where_input_goes():
+    assert "→" in INSTRUCTIONS
+    assert "brings it to the front first" in INSTRUCTIONS
