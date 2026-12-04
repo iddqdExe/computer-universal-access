@@ -359,7 +359,8 @@ def focused_app_pid() -> int | None:
 class TargetApp:
     """tests/macos/target_app.py in its own process; its stdout lines are queued."""
 
-    def __init__(self, title: str | None = None, windows: int = 1, dx: float = 0) -> None:
+    def __init__(self, title: str | None = None, windows: int = 1, dx: float = 0,
+                 popup: bool = False) -> None:
         from . import target_app
 
         self.title = title or target_app.TITLE
@@ -369,7 +370,7 @@ class TargetApp:
         # stderr must not inherit the caller's pipe: an orphaned app would keep it open
         self.proc = subprocess.Popen(
             [sys.executable, str(Path(target_app.__file__)), "--title", self.title,
-             "--windows", str(windows), "--dx", str(dx)],
+             "--windows", str(windows), "--dx", str(dx), *(["--popup"] if popup else [])],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
         )
         self.lines: queue.Queue[str] = queue.Queue()

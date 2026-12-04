@@ -385,3 +385,109 @@ async def test_screenshot_description_mentions_window_mode(server):
         tools = {t.name: t for t in (await c.list_tools()).tools}
     flat = " ".join(tools["screenshot"].description.split())
     assert "after a window screenshot, that window again" in flat
+
+
+# --- the frame widens to the window's menus and sheets ---------------------------------
+
+WIDENED = "widened to show its menus or sheets that reach past the window"
+MENU = WindowInfo("m1", "Notes", 42, "", Rect(400, 500, 200, 400), layer=101)  # y to 900
+
+
+def frame_region(runtime):
+    return runtime.last_space["frame"].region
+
+
+async def test_a_menu_reaching_past_the_window_widens_the_frame(server, runtime, notes):
+    notes.windows = [MENU, NOTES]
+    async with Client(server) as c:
+        r = await c.call_tool("screenshot", {"window": "w7"})
+        explicit = frame_region(runtime)
+        again = await c.call_tool("key", {"combo": "down"})
+    assert explicit == Rect(100, 100, 800, 800) == frame_region(runtime)
+    assert text(r).startswith('window "Ideas" of Notes on display 1, image 617x617')
+    assert WIDENED in text(r) and WIDENED in caption(again)
+
+
+async def test_a_click_on_the_widened_part_lands_on_the_menu(server, notes):
+    notes.windows = [MENU, NOTES]
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {"window": "w7"})
+        await c.call_tool("click", {"x": 400 * 617 / 800, "y": 750 * 617 / 800,
+                                    "screenshot": False})
+    press = next(x for x in notes.calls if x[0] == "mouse_button")
+    assert press[3:5] == pytest.approx((500, 850), abs=1)
+
+
+async def test_a_submenu_beside_the_menu_is_included(server, runtime, notes):
+    submenu = WindowInfo("m2", "Notes", 42, "", Rect(602, 820, 250, 200), layer=101)
+    notes.windows = [submenu, MENU, NOTES]
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {"window": "w7"})
+    assert frame_region(runtime) == Rect(100, 100, 800, 920)
+
+
+async def test_a_far_away_window_of_the_app_is_not_included(server, runtime, notes):
+    status_item = WindowInfo("s1", "Notes", 42, "", Rect(1200, 0, 30, 24), layer=25)
+    notes.windows = [status_item, NOTES]
+    async with Client(server) as c:
+        r = await c.call_tool("screenshot", {"window": "w7"})
+    assert frame_region(runtime) == NOTES.bounds and WIDENED not in text(r)
+
+
+async def test_another_apps_menu_is_not_included(server, runtime, notes):
+    finder_menu = WindowInfo("m3", "Finder", 9, "", Rect(400, 500, 200, 400), layer=101)
+    notes.windows = [finder_menu, NOTES]
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {"window": "w7"})
+    assert frame_region(runtime) == NOTES.bounds
+
+
+async def test_a_wide_sheet_widens_the_frame(server, runtime, notes):
+    sheet = WindowInfo("w9", "Notes", 42, "Save", Rect(50, 130, 900, 300))
+    notes.windows = [sheet, NOTES]
+    async with Client(server) as c:
+        r = await c.call_tool("screenshot", {"window": "w7"})
+    assert frame_region(runtime) == Rect(50, 100, 900, 600) and WIDENED in text(r)
+
+
+async def test_the_frame_shrinks_back_when_the_menu_closes(server, runtime, notes):
+    notes.windows = [MENU, NOTES]
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {"window": "w7"})
+        notes.windows = [NOTES]
+        r = await c.call_tool("key", {"combo": "return"})
+    assert frame_region(runtime) == NOTES.bounds
+    assert caption(r).startswith(WINDOW) and WIDENED not in caption(r)
+
+
+async def test_without_list_all_windows_sheets_still_widen_the_frame(server, runtime, notes,
+                                                                     monkeypatch):
+    from cua.core.backend import Unsupported
+
+    def unsupported():
+        raise Unsupported("not on this OS")
+
+    monkeypatch.setattr(notes, "list_all_windows", unsupported)
+    sheet = WindowInfo("w9", "Notes", 42, "Save", Rect(50, 130, 900, 300))
+    notes.windows = [MENU, NOTES]
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {"window": "w7"})
+        menu_only = frame_region(runtime)
+        notes.windows = [sheet, MENU, NOTES]
+        await c.call_tool("screenshot", {"window": "w7"})
+    assert menu_only == NOTES.bounds and frame_region(runtime) == Rect(50, 100, 900, 600)
+
+
+async def test_parts_are_not_reported_as_covering_the_window(server, notes):
+    sheet = WindowInfo("w9", "Notes", 42, "Save", Rect(250, 130, 500, 250))
+    finder = WindowInfo("w1", "Finder", 9, "Home", Rect(700, 600, 400, 300))
+    notes.windows = [sheet, finder, NOTES]
+    async with Client(server) as c:
+        r = await c.call_tool("screenshot", {"window": "w7"})
+    assert 'partly covered by Finder "Home"' in text(r) and "Save" not in text(r)
+
+
+async def test_instructions_mention_menus_past_the_window():
+    from cua.server import INSTRUCTIONS
+
+    assert "menus and sheets that reach past it" in " ".join(INSTRUCTIONS.split())

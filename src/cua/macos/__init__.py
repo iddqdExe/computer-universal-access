@@ -68,6 +68,9 @@ class MacBackend:
     def list_windows(self) -> list[WindowInfo]:
         return _windows.list_windows()
 
+    def list_all_windows(self) -> list[WindowInfo]:
+        return _windows.list_all_windows()
+
     def window_at(self, gx: float, gy: float) -> WindowInfo | None:
         return _windows.window_at(gx, gy)
 

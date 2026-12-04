@@ -28,8 +28,9 @@ The server also takes care of these details:
   window or region screenshot, actions use that image's pixels.
 - **Window mode.** After a screenshot of one window, actions keep returning a screenshot of
   that window, in its pixels, while it stays in front. When it closes or another window comes
-  forward, they return the whole display and say why. `screenshot="display"` asks for the
-  whole display. `scale` gives a smaller, cheaper overview screenshot.
+  forward, they return the whole display and say why. The screenshot also takes in that
+  app's open menus and sheets that reach past the window. `screenshot="display"` asks for
+  the whole display. `scale` gives a smaller, cheaper overview screenshot.
 - **Results name who got the input**, for example `Clicked → Finder "Documents".`
 - **Background windows come forward before a click.** A click on a window that is not active is
   not lost on activation (cmd-clicks are left alone).

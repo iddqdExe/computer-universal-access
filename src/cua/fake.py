@@ -118,6 +118,9 @@ class FakeBackend:
     def list_windows(self) -> list[WindowInfo]:
         return [w for w in self.windows if w.layer == 0]
 
+    def list_all_windows(self) -> list[WindowInfo]:
+        return list(self.windows)
+
     def window_at(self, gx: float, gy: float) -> WindowInfo | None:
         return next((w for w in self.windows if w.bounds.contains(gx, gy)), None)
 

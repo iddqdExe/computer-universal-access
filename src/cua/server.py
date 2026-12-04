@@ -101,7 +101,8 @@ Action tools return a fresh screenshot unless screenshot=false. After a window s
 shows that window again, in its pixels, while that window stays in front; otherwise, or with
 screenshot="display", it shows the whole display and the next actions take display pixels again.
 Working in one window, especially a small one, screenshot that window (detail="high" for small
-text): it costs less than the display, and the actions after it keep showing it.
+text): it costs less than the display, and the actions after it keep showing it. A window
+screenshot also shows its app's open menus and sheets that reach past it.
 scale=0.5 gives a cheaper overview screenshot of a display.
 Action results name the app and window that got the input, e.g. → Finder "Documents".
 A click on a window that is not active brings it to the front first (not with cmd), so the
@@ -161,6 +162,31 @@ def _covered_note(win: WindowInfo, above: list[WindowInfo], displays: list[Displ
     full = all(any(o.bounds.contains(x, y) for o in over) for x, y in samples)
     names = ", ".join(f'{o.app} "{o.title}"' for o in over)
     return f"; {'covered' if full else 'partly covered'} by {names}"
+
+
+TOUCH_MARGIN = 4.0  # points: a submenu may only touch its menu
+WIDENED_NOTE = "; widened to show its menus or sheets that reach past the window"
+
+
+def _grown(r: Rect, margin: float) -> Rect:
+    return Rect(r.x - margin, r.y - margin, r.width + 2 * margin, r.height + 2 * margin)
+
+
+def frame_parts(w: WindowInfo, windows: list[WindowInfo]) -> list[WindowInfo]:
+    """The parts of window w (its app's menus, pop-ups, sheets and helpers) that touch it or a
+    part already taken, so a submenu beside its menu comes too, an icon of the app in the
+    menu bar does not."""
+    candidates = [o for o in windows if o.id != w.id and part_of(o, w)]
+    taken = [w]
+    grew = True
+    while grew:
+        grew = False
+        for o in candidates:
+            if o not in taken and any(
+                    _grown(o.bounds, TOUCH_MARGIN).overlaps(t.bounds) for t in taken):
+                taken.append(o)
+                grew = True
+    return taken[1:]
 
 
 @dataclass
@@ -363,14 +389,30 @@ class Runtime:
             raise ToolError(f'No window "{window}"; call list_windows for ids and app names.')
         return self.window_frame(windows[i], windows[:i], detail, frames)
 
+    def all_windows(self) -> list[WindowInfo]:
+        """Windows of every layer if the backend can list them, else ordinary ones only."""
+        list_all = getattr(self.backend, "list_all_windows", None)
+        if list_all is not None:
+            try:
+                return list_all()
+            except Unsupported:
+                pass
+        return self.backend.list_windows()
+
     def window_frame(
         self, w: WindowInfo, above: list[WindowInfo], detail: Detail,
         frames: list[tuple[Display, Any]] | None = None,
     ) -> list[Any]:
-        """Screenshot window w; above: the windows in front of it, for the caption."""
-        note = _covered_note(w, above, self.backend.displays())
+        """Screenshot window w with its menus and sheets that reach past it; above: the
+        windows in front of it, for the caption."""
+        region = functools.reduce(
+            Rect.union, (p.bounds for p in frame_parts(w, self.all_windows())), w.bounds)
+        note = _covered_note(w, [o for o in above if not part_of(o, w)],
+                             self.backend.displays())
+        if region != w.bounds:
+            note += WIDENED_NOTE
         return self.shot_frame(
-            w.bounds, detail,
+            region, detail,
             lambda home, space: (f'window "{w.title}" of {w.app} on display {home}', note),
             window_id=w.id, frames=frames)
 

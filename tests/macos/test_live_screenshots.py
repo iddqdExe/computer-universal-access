@@ -106,3 +106,35 @@ def test_a_click_after_a_window_screenshot_shows_the_window_again(runtime, targe
     assert target.next_line(3) == "pressed"
     assert r.content[1].text.startswith(f'window "{target.title}"'), r.content[1].text
     assert _image(r.content[2]).size == _image(first.content[1]).size
+
+
+def test_a_popup_menu_past_the_window_is_in_the_window_screenshot(runtime):
+    from .helpers import TargetApp
+    from .target_app import POPUP_ITEMS
+
+    app = TargetApp(popup=True)
+    try:
+        app.bring_to_front(runtime.backend)
+        win = app.window(runtime.backend)
+        first = call(runtime, "screenshot", {"window": win.id})
+        assert not first.is_error, first.content[0].text
+        popup = next(e for e in runtime.backend.ui_tree("window", True, 300)
+                     if e.role == "AXPopUpButton")
+        x, y = runtime.last_space["frame"].from_global(popup.bounds.x + popup.bounds.width / 2,
+                                                        popup.bounds.y + popup.bounds.height / 2)
+        opened = call(runtime, "click", {"x": x, "y": y})
+        assert not opened.is_error, opened.content[0].text
+        assert "widened" in opened.content[1].text, opened.content[1].text
+        assert _image(opened.content[2]).height > _image(first.content[1]).height
+        menu = next(w for w in runtime.backend.list_all_windows()
+                    if w.pid == app.proc.pid and w.layer > 0)
+        assert menu.bounds.y + menu.bounds.height > win.bounds.y + win.bounds.height
+        x, y = runtime.last_space["frame"].from_global(
+            menu.bounds.x + menu.bounds.width / 2, menu.bounds.y + menu.bounds.height - 14)
+        chosen = call(runtime, "click", {"x": x, "y": y})
+        assert not chosen.is_error, chosen.content[0].text
+        assert app.next_line(3) == f"chose {POPUP_ITEMS[-1]}"
+        assert "widened" not in chosen.content[1].text, chosen.content[1].text
+        assert _image(chosen.content[2]).size == _image(first.content[1]).size
+    finally:
+        app.close()

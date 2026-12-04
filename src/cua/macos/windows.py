@@ -65,18 +65,37 @@ def list_windows(exclude_own: bool = True) -> list[WindowInfo]:
     ]
 
 
+def _skipped(info, own_pid: int) -> bool:
+    """Our own windows, the Window Server's and fully transparent ones."""
+    return (int(info["kCGWindowOwnerPID"]) == own_pid
+            or info.get("kCGWindowOwnerName") == "Window Server"
+            or float(info.get("kCGWindowAlpha", 1)) == 0)
+
+
 def _pick_under(infos, gx: float, gy: float, own_pid: int) -> WindowInfo | None:
     """The topmost window under the point; own, Window Server and invisible ones skipped."""
     for i in infos or []:
         b = i["kCGWindowBounds"]
         if not (b["X"] <= gx < b["X"] + b["Width"] and b["Y"] <= gy < b["Y"] + b["Height"]):
             continue
-        if (int(i["kCGWindowOwnerPID"]) == own_pid
-                or i.get("kCGWindowOwnerName") == "Window Server"
-                or float(i.get("kCGWindowAlpha", 1)) == 0):
+        if _skipped(i, own_pid):
             continue
         return _window_info(i)
     return None
+
+
+def _visible(infos, own_pid: int) -> list[WindowInfo]:
+    return [_window_info(i) for i in infos or [] if not _skipped(i, own_pid)]
+
+
+def list_all_windows() -> list[WindowInfo]:
+    """On-screen windows of every layer (menus and pop-ups too), front to back; own, Window
+    Server and fully transparent windows left out."""
+    infos = Quartz.CGWindowListCopyWindowInfo(
+        Quartz.kCGWindowListOptionOnScreenOnly | Quartz.kCGWindowListExcludeDesktopElements,
+        Quartz.kCGNullWindowID,
+    )
+    return _visible(infos, os.getpid())
 
 
 def window_at(gx: float, gy: float) -> WindowInfo | None:
