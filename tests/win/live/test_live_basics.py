@@ -31,10 +31,20 @@ def test_structures_have_their_x64_sizes():
         api.WNDCLASSEXW: 80, api.LUID: 8, api.DISPLAYCONFIG_PATH_INFO: 72,
         api.DISPLAYCONFIG_MODE_INFO: 64, api.DISPLAYCONFIG_DEVICE_INFO_HEADER: 20,
         api.DISPLAYCONFIG_SOURCE_DEVICE_NAME: 84, api.DISPLAYCONFIG_TARGET_DEVICE_NAME: 420,
-        api.SID_AND_ATTRIBUTES: 16, api.TOKEN_MANDATORY_LABEL: 16,
+        api.SID_AND_ATTRIBUTES: 16, api.TOKEN_MANDATORY_LABEL: 16, api.SIZE: 8, api.GUID: 16,
+        api.BLENDFUNCTION: 4, api.NOTIFYICONDATAW: 976,
     }
     assert ({s.__name__: ctypes.sizeof(s) for s in sizes}
             == {s.__name__: size for s, size in sizes.items()})
+
+
+def test_notifyicondata_has_its_x64_layout():
+    offsets = {name: getattr(api.NOTIFYICONDATAW, name).offset for name in (
+        "hWnd", "hIcon", "szTip", "dwState", "szInfo", "uVersion", "szInfoTitle", "guidItem",
+        "hBalloonIcon")}
+    assert offsets == {"hWnd": 8, "hIcon": 32, "szTip": 40, "dwState": 296, "szInfo": 304,
+                       "uVersion": 816, "szInfoTitle": 820, "guidItem": 952,
+                       "hBalloonIcon": 968}
 
 
 def test_testwindow_reports_ready(target):

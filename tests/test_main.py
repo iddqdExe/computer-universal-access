@@ -125,3 +125,49 @@ def test_a_failing_recovery_does_not_stop_the_server(monkeypatch, started):
 def test_main_does_not_recover_on_the_mac(started):
     assert not hasattr(MacLikeFake, "recover_held")
     assert started(controls=False) == ["stdio"]
+
+
+class WinUIStub:
+    """Stands in for cua.win.ui.WinUI; records what main does with it."""
+
+    events: list = []
+
+    def __init__(self, control, settings, backend):
+        self.control = control
+        self.events.append("init")
+
+    def on_state(self, state, display):
+        pass
+
+    def start(self):
+        self.events.append(("start", self.control.on_change == self.on_state))
+
+    def stop(self):
+        self.events.append("stop")
+
+
+@pytest.fixture
+def win_main(monkeypatch, started):
+    from cua.win import ui as win_ui
+
+    class WinLikeFake(MacLikeFake):
+        platform = "win32"
+
+        def recover_held(self, tempdir):
+            return []
+
+    monkeypatch.setattr(entry, "_make_backend", WinLikeFake)
+    monkeypatch.setattr(entry, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(win_ui, "WinUI", WinUIStub)
+    monkeypatch.setattr(WinUIStub, "events", [])
+    return started
+
+
+def test_main_starts_win_ui_when_controlling(win_main):
+    assert win_main(controls=True) == ["stdio"]
+    assert WinUIStub.events == ["init", ("start", True), "stop"]
+
+
+def test_a_view_only_server_on_windows_has_no_tray_icon_or_hotkey(win_main):
+    assert win_main(controls=False) == ["stdio"]
+    assert WinUIStub.events == []

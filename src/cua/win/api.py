@@ -59,6 +59,14 @@ class RECT(Structure):
     _fields_ = [("left", LONG), ("top", LONG), ("right", LONG), ("bottom", LONG)]
 
 
+class SIZE(Structure):
+    _fields_ = [("cx", LONG), ("cy", LONG)]
+
+
+class GUID(Structure):
+    _fields_ = [("Data1", DWORD), ("Data2", WORD), ("Data3", WORD), ("Data4", BYTE * 8)]
+
+
 class MOUSEINPUT(Structure):
     _fields_ = [("dx", LONG), ("dy", LONG), ("mouseData", DWORD), ("dwFlags", DWORD),
                 ("time", DWORD), ("dwExtraInfo", ULONG_PTR)]
@@ -178,6 +186,21 @@ class SHELLEXECUTEINFOW(Structure):
                 ("hIconOrMonitor", HANDLE), ("hProcess", HANDLE)]
 
 
+class NOTIFYICONDATAW(Structure):
+    # the x64 (and ARM64) layout, naturally aligned: 976 bytes (shellapi.h packs it to 1 byte
+    # only for 32-bit Windows); uVersion shares its place with uTimeout
+    _fields_ = [("cbSize", DWORD), ("hWnd", HWND), ("uID", UINT), ("uFlags", UINT),
+                ("uCallbackMessage", UINT), ("hIcon", HICON), ("szTip", WCHAR * 128),
+                ("dwState", DWORD), ("dwStateMask", DWORD), ("szInfo", WCHAR * 256),
+                ("uVersion", UINT), ("szInfoTitle", WCHAR * 64), ("dwInfoFlags", DWORD),
+                ("guidItem", GUID), ("hBalloonIcon", HICON)]
+
+
+class BLENDFUNCTION(Structure):
+    _fields_ = [("BlendOp", BYTE), ("BlendFlags", BYTE), ("SourceConstantAlpha", BYTE),
+                ("AlphaFormat", BYTE)]
+
+
 class MSG(Structure):
     _fields_ = [("hwnd", HWND), ("message", UINT), ("wParam", WPARAM), ("lParam", LPARAM),
                 ("time", DWORD), ("pt", POINT), ("lPrivate", DWORD)]
@@ -278,6 +301,23 @@ _PROTOTYPES: dict[str, dict[str, tuple[Any, ...]]] = {
         "SetClipboardData": (HANDLE, UINT, HANDLE),
         "IsClipboardFormatAvailable": (BOOL, UINT),
         "WaitForInputIdle": (DWORD, HANDLE, DWORD),
+        "RegisterHotKey": (BOOL, HWND, INT, UINT, UINT),
+        "UnregisterHotKey": (BOOL, HWND, INT),
+        "CreateIconIndirect": (HICON, POINTER(ICONINFO)),
+        "DestroyIcon": (BOOL, HICON),
+        "CreatePopupMenu": (HMENU,),
+        "AppendMenuW": (BOOL, HMENU, UINT, ULONG_PTR, LPCWSTR),
+        # with TPM_RETURNCMD it returns the chosen item's id, 0 for none
+        "TrackPopupMenu": (BOOL, HMENU, UINT, INT, INT, INT, HWND, LPVOID),
+        "DestroyMenu": (BOOL, HMENU),
+        "RegisterWindowMessageW": (UINT, LPCWSTR),
+        "ChangeWindowMessageFilterEx": (BOOL, HWND, UINT, DWORD, LPVOID),
+        "UpdateLayeredWindow": (BOOL, HWND, HDC, POINTER(POINT), POINTER(SIZE), HDC,
+                                POINTER(POINT), COLORREF, POINTER(BLENDFUNCTION), DWORD),
+        "SetWindowDisplayAffinity": (BOOL, HWND, DWORD),
+        "GetWindowDisplayAffinity": (BOOL, HWND, POINTER(DWORD)),
+        "SetTimer": (ULONG_PTR, HWND, ULONG_PTR, UINT, LPVOID),
+        "KillTimer": (BOOL, HWND, ULONG_PTR),
     },
     "gdi32": {
         "CreateSolidBrush": (HBRUSH, COLORREF),
@@ -291,6 +331,7 @@ _PROTOTYPES: dict[str, dict[str, tuple[Any, ...]]] = {
                              HANDLE, DWORD),
         "SelectObject": (HGDIOBJ, HDC, HGDIOBJ),
         "BitBlt": (BOOL, HDC, INT, INT, INT, INT, HDC, INT, INT, DWORD),
+        "CreateBitmap": (HBITMAP, INT, INT, UINT, UINT, LPVOID),
         "GdiFlush": (BOOL,),
     },
     "kernel32": {
@@ -320,6 +361,7 @@ _PROTOTYPES: dict[str, dict[str, tuple[Any, ...]]] = {
     },
     "shell32": {
         "ShellExecuteExW": (BOOL, POINTER(SHELLEXECUTEINFOW)),
+        "Shell_NotifyIconW": (BOOL, DWORD, POINTER(NOTIFYICONDATAW)),
     },
     "dwmapi": {
         "DwmSetWindowAttribute": (HRESULT, HWND, DWORD, LPVOID, DWORD),

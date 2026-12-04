@@ -1,8 +1,9 @@
 """Entry point: pick the backend, take the instance lock, serve MCP over stdio.
 
 On macOS with the real backend the main thread runs the AppKit loop (status item,
-overlay, hotkey) and MCP runs in a background thread. When stdin closes the server
-releases all held input and exits.
+overlay, hotkey) and MCP runs in a background thread; on Windows the tray icon, overlay
+and hotkey have a thread of their own and MCP runs in the main thread. When stdin closes
+the server releases all held input and exits.
 """
 
 from __future__ import annotations
@@ -92,6 +93,18 @@ def _run_with_appkit(server: Any, rt: Runtime, settings: Settings) -> None:
     AppHelper.runEventLoop(installInterrupt=True)
 
 
+def _run_with_win_ui(server: Any, rt: Runtime, settings: Settings) -> None:
+    from .win.ui import WinUI
+
+    ui = WinUI(rt.control, settings, rt.backend)
+    rt.control.on_change = ui.on_state
+    ui.start()
+    try:
+        server.run()
+    finally:
+        ui.stop()
+
+
 def main() -> None:
     settings = load_settings()
     backend = _make_backend()
@@ -121,6 +134,8 @@ def main() -> None:
     try:
         if backend.platform == "darwin" and not observer:  # a viewer needs no icon or hotkey
             _run_with_appkit(server, rt, settings)
+        elif backend.platform == "win32" and not observer:
+            _run_with_win_ui(server, rt, settings)
         else:
             server.run()
     finally:
