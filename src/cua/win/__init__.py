@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+from PIL import Image
+
+from ..core.geometry import Display
+from . import capture as _capture
+from . import displays as _displays
 from . import dpi
 from .input import Input
 
@@ -19,6 +24,12 @@ class WinBackend:
         self.key = self._input.key
         self.type_unicode = self._input.type_unicode
         self.scroll = self._input.scroll
+
+    def displays(self) -> list[Display]:
+        return _displays.list_displays()
+
+    def capture(self, display: Display) -> Image.Image:
+        return _capture.capture(display)
 
     def cursor(self) -> tuple[float, float]:
         return self._input.cursor()

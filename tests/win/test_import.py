@@ -46,6 +46,21 @@ def test_check_passes_a_result_through_and_names_a_failed_call(monkeypatch):
         api.check(0, "SetForegroundWindow")
 
 
+def test_checked_clears_the_windows_error_before_the_call(monkeypatch):
+    from cua.win import api
+
+    errors = [5]  # an earlier call's error
+
+    def GetDC(hwnd):  # fails without setting an error, as GDI does
+        return hwnd
+
+    monkeypatch.setattr(ctypes, "set_last_error", errors.append, raising=False)
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: errors[-1], raising=False)
+    with pytest.raises(BackendError, match=r"^GetDC failed$"):
+        api.checked(GetDC, None)
+    assert api.checked(GetDC, 42) == 42
+
+
 def test_fake_dll_stands_in_for_a_dll_and_is_undone(fake_dll, monkeypatch):
     from cua.win import api
 

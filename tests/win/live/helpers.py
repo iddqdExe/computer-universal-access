@@ -6,7 +6,9 @@ test window.
 
 from __future__ import annotations
 
+import os
 import time
+from typing import NoReturn
 
 import pytest
 
@@ -27,15 +29,24 @@ def target():
 
 
 def require_front(backend, target: TestWindowProcess, timeout: float = 2.0) -> None:
-    """Skip the test, before it sends any input, unless the test window is the active window
-    and on top at the centre of its client area and of each control, where input goes.
+    """Skip the test (on CI fail it, see unmet), before it sends any input, unless the test
+    window is the active window and on top at the centre of its client area and of each
+    control, where input goes.
 
     Windows itself is asked, not the backend under test."""
     deadline = time.monotonic() + timeout
     while not _front_and_on_top(target):
         if time.monotonic() >= deadline:
-            pytest.skip("the test window is not the active window on top; no input sent")
+            unmet("the test window is not the active window on top; no input sent")
         time.sleep(0.05)
+
+
+def unmet(reason: str) -> NoReturn:
+    """Skip a test whose precondition does not hold; on CI fail it: the runner meets every
+    precondition, so a skip there would hide a broken test behind a green job."""
+    if os.environ.get("CI") == "true":
+        pytest.fail(reason)
+    pytest.skip(reason)
 
 
 def _front_and_on_top(target: TestWindowProcess) -> bool:

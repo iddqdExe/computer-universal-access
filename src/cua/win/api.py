@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import ctypes
 import sys
+from collections.abc import Callable
 from ctypes import POINTER, Structure, Union
 from typing import Any, TypeVar
 
@@ -39,6 +40,7 @@ LPCWSTR = ctypes.c_wchar_p  # also takes a ctypes.create_unicode_buffer to be wr
 LPVOID = ctypes.c_void_p
 HANDLE = ctypes.c_void_p
 HWND = HINSTANCE = HMODULE = HMENU = HICON = HCURSOR = HBRUSH = HDC = HGDIOBJ = HANDLE
+HMONITOR = HBITMAP = HANDLE
 
 # stdcall callbacks; the same as CFUNCTYPE on x64 and ARM64, which lets this module import
 # where WINFUNCTYPE does not exist
@@ -80,6 +82,55 @@ class INPUT(Structure):
 class MONITORINFOEXW(Structure):
     _fields_ = [("cbSize", DWORD), ("rcMonitor", RECT), ("rcWork", RECT), ("dwFlags", DWORD),
                 ("szDevice", WCHAR * 32)]
+
+
+MONITORENUMPROC = WINFUNCTYPE(BOOL, HMONITOR, HDC, POINTER(RECT), LPARAM)
+
+
+class LUID(Structure):
+    _fields_ = [("LowPart", DWORD), ("HighPart", LONG)]
+
+
+class DISPLAYCONFIG_RATIONAL(Structure):
+    _fields_ = [("Numerator", UINT), ("Denominator", UINT)]
+
+
+class DISPLAYCONFIG_PATH_SOURCE_INFO(Structure):
+    _fields_ = [("adapterId", LUID), ("id", UINT), ("modeInfoIdx", UINT), ("statusFlags", UINT)]
+
+
+class DISPLAYCONFIG_PATH_TARGET_INFO(Structure):
+    _fields_ = [("adapterId", LUID), ("id", UINT), ("modeInfoIdx", UINT),
+                ("outputTechnology", UINT), ("rotation", UINT), ("scaling", UINT),
+                ("refreshRate", DISPLAYCONFIG_RATIONAL), ("scanLineOrdering", UINT),
+                ("targetAvailable", BOOL), ("statusFlags", UINT)]
+
+
+class DISPLAYCONFIG_PATH_INFO(Structure):
+    _fields_ = [("sourceInfo", DISPLAYCONFIG_PATH_SOURCE_INFO),
+                ("targetInfo", DISPLAYCONFIG_PATH_TARGET_INFO), ("flags", UINT)]
+
+
+class DISPLAYCONFIG_MODE_INFO(Structure):
+    # the union of a target, source or desktop image mode is never read: 48 raw bytes, aligned
+    # to 8 as its 64-bit pixel rate is
+    _fields_ = [("infoType", UINT), ("id", UINT), ("adapterId", LUID),
+                ("mode", ctypes.c_uint64 * 6)]
+
+
+class DISPLAYCONFIG_DEVICE_INFO_HEADER(Structure):
+    _fields_ = [("type", UINT), ("size", UINT), ("adapterId", LUID), ("id", UINT)]
+
+
+class DISPLAYCONFIG_SOURCE_DEVICE_NAME(Structure):
+    _fields_ = [("header", DISPLAYCONFIG_DEVICE_INFO_HEADER), ("viewGdiDeviceName", WCHAR * 32)]
+
+
+class DISPLAYCONFIG_TARGET_DEVICE_NAME(Structure):
+    _fields_ = [("header", DISPLAYCONFIG_DEVICE_INFO_HEADER), ("flags", UINT),
+                ("outputTechnology", UINT), ("edidManufactureId", WORD),
+                ("edidProductCodeId", WORD), ("connectorInstance", UINT),
+                ("monitorFriendlyDeviceName", WCHAR * 64), ("monitorDevicePath", WCHAR * 128)]
 
 
 class BITMAPINFOHEADER(Structure):
@@ -163,12 +214,30 @@ _PROTOTYPES: dict[str, dict[str, tuple[Any, ...]]] = {
         "GetAncestor": (HWND, HWND, UINT),
         "GetDC": (HDC, HWND),
         "ReleaseDC": (INT, HWND, HDC),
+        "EnumDisplayMonitors": (BOOL, HDC, POINTER(RECT), MONITORENUMPROC, LPARAM),
+        "GetMonitorInfoW": (BOOL, HMONITOR, POINTER(MONITORINFOEXW)),
+        "GetDisplayConfigBufferSizes": (LONG, UINT, POINTER(UINT), POINTER(UINT)),
+        "QueryDisplayConfig": (LONG, UINT, POINTER(UINT), POINTER(DISPLAYCONFIG_PATH_INFO),
+                               POINTER(UINT), POINTER(DISPLAYCONFIG_MODE_INFO), LPVOID),
+        # LPVOID: a DISPLAYCONFIG_*_DEVICE_NAME, which starts with its header
+        "DisplayConfigGetDeviceInfo": (LONG, LPVOID),
+        "GetCursorInfo": (BOOL, POINTER(CURSORINFO)),
+        "GetIconInfo": (BOOL, HICON, POINTER(ICONINFO)),
+        "DrawIconEx": (BOOL, HDC, INT, INT, HICON, INT, INT, UINT, HBRUSH, UINT),
     },
     "gdi32": {
         "CreateSolidBrush": (HBRUSH, COLORREF),
         "GetStockObject": (HGDIOBJ, INT),
         "DeleteObject": (BOOL, HGDIOBJ),
         "GetPixel": (COLORREF, HDC, INT, INT),
+        "CreateCompatibleDC": (HDC, HDC),
+        "DeleteDC": (BOOL, HDC),
+        # a BITMAPINFO without its colour table, which a 32 bpp BI_RGB bitmap does not have
+        "CreateDIBSection": (HBITMAP, HDC, POINTER(BITMAPINFOHEADER), UINT, POINTER(LPVOID),
+                             HANDLE, DWORD),
+        "SelectObject": (HGDIOBJ, HDC, HGDIOBJ),
+        "BitBlt": (BOOL, HDC, INT, INT, INT, INT, HDC, INT, INT, DWORD),
+        "GdiFlush": (BOOL,),
     },
     "kernel32": {
         "GetModuleHandleW": (HMODULE, LPCWSTR),
@@ -178,7 +247,9 @@ _PROTOTYPES: dict[str, dict[str, tuple[Any, ...]]] = {
         "DwmSetWindowAttribute": (HRESULT, HWND, DWORD, LPVOID, DWORD),
         "DwmFlush": (HRESULT,),
     },
-    "shcore": {},
+    "shcore": {
+        "GetDpiForMonitor": (HRESULT, HMONITOR, INT, POINTER(UINT), POINTER(UINT)),
+    },
     "advapi32": {},
 }
 
@@ -205,6 +276,13 @@ def check(ok: T, what: str) -> T:
     if ok:
         return ok
     raise error(what)
+
+
+def checked(function: Callable[..., T], *args: Any) -> T:
+    """function(*args) through check, the Windows error cleared first: a call that fails
+    without setting one (most of GDI) is not reported with an earlier call's error."""
+    ctypes.set_last_error(0)
+    return check(function(*args), function.__name__)
 
 
 def error(what: str) -> BackendError:

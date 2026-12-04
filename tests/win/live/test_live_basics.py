@@ -28,7 +28,9 @@ def test_structures_have_their_x64_sizes():
         api.POINT: 8, api.RECT: 16, api.MOUSEINPUT: 32, api.KEYBDINPUT: 24,
         api.HARDWAREINPUT: 8, api.MONITORINFOEXW: 104, api.BITMAPINFOHEADER: 40,
         api.CURSORINFO: 24, api.ICONINFO: 32, api.PROCESSENTRY32W: 568, api.MSG: 48,
-        api.WNDCLASSEXW: 80,
+        api.WNDCLASSEXW: 80, api.LUID: 8, api.DISPLAYCONFIG_PATH_INFO: 72,
+        api.DISPLAYCONFIG_MODE_INFO: 64, api.DISPLAYCONFIG_DEVICE_INFO_HEADER: 20,
+        api.DISPLAYCONFIG_SOURCE_DEVICE_NAME: 84, api.DISPLAYCONFIG_TARGET_DEVICE_NAME: 420,
     }
     assert ({s.__name__: ctypes.sizeof(s) for s in sizes}
             == {s.__name__: size for s, size in sizes.items()})
