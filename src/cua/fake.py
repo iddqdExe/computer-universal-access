@@ -36,6 +36,7 @@ SYSTEM_GESTURES = {
 class FakeBackend:
     platform = "fake"
     click_activates = False
+    may_block_input = False  # a test sets True to try input_blocked on moves
 
     def __init__(self, displays: list[Display] | None = None) -> None:
         default = [Display(0, "1", "Fake Display", Rect(0, 0, 1728, 1117), 2.0, True)]

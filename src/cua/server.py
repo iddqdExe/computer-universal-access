@@ -878,6 +878,8 @@ def build_server(
             """Check the step against the target, raise its window, note who gets it."""
             if s.action not in {*POINTER_STEPS, *KEY_STEPS, "move"}:
                 return  # releases, waits: a drop on another app is fine
+            if s.action == "move" and not backend.may_block_input:
+                return  # a move may go anywhere, and nothing can refuse it here
             if s.action in KEY_STEPS:
                 r = front_receiver(backend)
             else:

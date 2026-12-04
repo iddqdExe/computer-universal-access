@@ -82,3 +82,4 @@ def test_win_backend_is_a_click_activating_win32_backend():
 
     assert WinBackend.platform == "win32"
     assert WinBackend.click_activates is True
+    assert WinBackend.may_block_input is True

@@ -22,6 +22,7 @@ from .power import SleepBlocker
 class MacBackend:
     platform = "darwin"
     click_activates = False
+    may_block_input = False
 
     def __init__(self) -> None:
         self._input = Input()

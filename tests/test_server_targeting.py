@@ -450,6 +450,43 @@ async def test_a_blocked_sequence_step_is_refused_before_it_is_sent(server, fake
     assert calls(fake, "key") == []
 
 
+def count_lookups(fake):
+    """Record each window lookup the backend is asked for."""
+    looked: list[str] = []
+    window_at, front_window = fake.window_at, fake.front_window
+    fake.window_at = lambda gx, gy: looked.append("window_at") or window_at(gx, gy)
+    fake.front_window = lambda: looked.append("front_window") or front_window()
+    return looked
+
+
+async def test_sequence_moves_look_up_no_window_where_nothing_can_block_input(
+        server, runtime, fake):
+    """As on the Mac before input could be blocked: a move step goes anywhere at once."""
+    fake.windows, fake.front = [DOCS], 9
+    async with Client(server) as c:
+        p = await px(c, runtime, *IN_DOCS)
+        looked = count_lookups(fake)
+        r = await c.call_tool("run_sequence", {"steps": [
+            {"action": "move", **p}, {"action": "move", **p, "duration_ms": 20}],
+            "screenshot": False})
+    assert not r.is_error and looked == []
+    assert len(calls(fake, "mouse_move")) >= 2
+
+
+async def test_a_sequence_move_onto_a_blocked_window_is_refused_where_input_can_be_blocked(
+        server, runtime, fake):
+    fake.may_block_input = True
+    fake.windows, fake.front = [DOCS], 9
+    fake.blocked = {9: "it runs as administrator"}
+    async with Client(server) as c:
+        p = await px(c, runtime, *IN_DOCS)
+        r = await c.call_tool("run_sequence", {"steps": [{"action": "move", **p}],
+                                               "screenshot": False})
+    assert r.is_error
+    assert "Step 1 (move) was not run: it runs as administrator. No step ran" in text(r)
+    assert calls(fake, "mouse_move") == []
+
+
 async def test_screenshot_window_by_exe(server, fake):
     fake.windows = [WindowInfo("10", "Блокнот", 7, "Doc", Rect(100, 100, 600, 400),
                                exe="notepad")]

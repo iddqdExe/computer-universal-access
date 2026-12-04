@@ -84,6 +84,9 @@ class Backend(Protocol):
     # A click on a window that is not active also activates it and reaches it (Windows); on
     # macOS such a click only activates, so the window is raised first.
     click_activates: bool
+    # Whether input_blocked can ever refuse input (Windows); where it cannot, a run_sequence
+    # move step looks up no window, so the sequence is not slowed.
+    may_block_input: bool
 
     def displays(self) -> list[Display]: ...
     def capture(self, display: Display) -> Image.Image: ...

@@ -64,6 +64,7 @@ def _is_down(name: str) -> bool:
 class WinBackend:
     platform = "win32"
     click_activates = True
+    may_block_input = True  # elevated apps, the secure desktop
     # Whether the stop hotkey is registered: None until something says; check_setup lists it
     # only once it is known.
     hotkey_ok: bool | None = None
