@@ -317,3 +317,71 @@ async def test_instructions_describe_window_mode():
     assert 'screenshot="display"' in flat and "shows that window again" in flat
     assert "Working in one window" in flat and "keep showing it" in flat
     assert "scale=0.5" in flat
+
+
+# --- final review fixes -----------------------------------------------------------------
+
+
+async def test_a_window_closing_during_the_screenshot_never_fails_the_action(server, runtime,
+                                                                              notes):
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {"window": "w7"})
+        real = notes.list_windows
+        seen = []
+
+        def closing():
+            seen.append(1)
+            return real() if len(seen) == 1 else []  # gone right after it was found
+
+        notes.list_windows = closing
+        r = await c.call_tool("key", {"combo": "a"})
+    assert not r.is_error and text(r).startswith("Pressed a")
+
+
+async def test_any_screenshot_error_after_an_action_is_reported_not_raised(server, runtime,
+                                                                           notes, monkeypatch):
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {"window": "w7"})
+
+        def broken(landed, settle):
+            raise ToolError("No window")
+
+        monkeypatch.setattr(runtime, "window_again", broken)
+        r = await c.call_tool("key", {"combo": "a"})
+    assert not r.is_error and text(r).startswith("Pressed a")
+    assert caption(r).startswith("screenshot failed: No window")
+
+
+async def test_a_failed_or_refused_screenshot_keeps_the_scale(server, runtime, fake,
+                                                              monkeypatch):
+    from cua.core.backend import BackendError
+
+    fake.windows = [NOTES]
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {"display": 1})
+        refused = await c.call_tool("screenshot", {"window": "w7", "display": 1,
+                                                   "scale": 0.25})
+
+        def broken(display):
+            raise BackendError("capture failed")
+
+        monkeypatch.setattr(fake, "capture", broken)
+        failed = await c.call_tool("screenshot", {"display": 1, "scale": 0.5})
+    assert refused.is_error and failed.is_error
+    assert runtime.scales.get(1, 1.0) == 1.0 and runtime.scales.get("frame", 1.0) == 1.0
+
+
+async def test_system_gestures_show_the_display_in_window_mode(server, notes):
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {"window": "w7"})
+        r = await c.call_tool("gesture", {"kind": "mission_control"})
+    assert caption(r).startswith('display 1 "Built-in"')
+
+
+async def test_screenshot_description_mentions_window_mode(server):
+    async with Client(server) as c:
+        tools = {t.name: t for t in (await c.list_tools()).tools}
+    flat = " ".join(tools["screenshot"].description.split())
+    assert "after a window screenshot, that window again" in flat

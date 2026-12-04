@@ -361,8 +361,14 @@ class Runtime:
             i = next((i for i, w in enumerate(windows) if w.app.casefold() == name), None)
         if i is None:
             raise ToolError(f'No window "{window}"; call list_windows for ids and app names.')
-        w = windows[i]
-        note = _covered_note(w, windows[:i], self.backend.displays())
+        return self.window_frame(windows[i], windows[:i], detail, frames)
+
+    def window_frame(
+        self, w: WindowInfo, above: list[WindowInfo], detail: Detail,
+        frames: list[tuple[Display, Any]] | None = None,
+    ) -> list[Any]:
+        """Screenshot window w; above: the windows in front of it, for the caption."""
+        note = _covered_note(w, above, self.backend.displays())
         return self.shot_frame(
             w.bounds, detail,
             lambda home, space: (f'window "{w.title}" of {w.app} on display {home}', note),
@@ -381,7 +387,9 @@ class Runtime:
         if all(d.index != home for d in ds):
             return self.shot(None)  # says the display is no longer connected
         frames = self.settled_frames(home) if settle else None
-        w = next((w for w in self.backend.list_windows() if w.id == self.frame_window), None)
+        windows = self.backend.list_windows()
+        i = next((i for i, w in enumerate(windows) if w.id == self.frame_window), None)
+        w = windows[i] if i is not None else None
         show, reason = landed or home, ""
         if w is None or not any(w.bounds.overlaps(d.bounds) for d in ds):
             reason = "the window shown last is gone"
@@ -394,9 +402,9 @@ class Runtime:
                     b = front.window.bounds
                     on = _containing(ds, b.x + b.width / 2, b.y + b.height / 2)
                     show = on.index if on else show
-        if reason:
+        if reason or w is None or i is None:
             return self.shot(show, frames, note=f"; {reason}, so this shows the whole display")
-        return self.window_shot(w.id, self.frame_detail, frames)
+        return self.window_frame(w, windows[:i], self.frame_detail, frames)
 
     def _cursor(self, space: ImageSpace) -> str:
         gx, gy = self.backend.cursor()
@@ -424,7 +432,8 @@ class Runtime:
             if isinstance(resolved, int) and resolved > len(self.backend.displays()):
                 resolved = 1  # that display was unplugged
             return [message, *self.shot(resolved, self.settled_frames(resolved))]
-        except BackendError as exc:  # the action itself already happened: never report it failed
+        except (BackendError, ToolError, CoordinateError) as exc:
+            # The action itself already happened: never report it failed.
             return [message, f"screenshot failed: {exc}"]
 
     # --- tool call plumbing ---------------------------------------------------
@@ -568,10 +577,11 @@ def build_server(
         region: Annotated[list[float], Field(min_length=4, max_length=4)] | None = None,
         detail: Detail = "normal", scale: float = 1.0,
     ) -> list[Any]:
-        """Screenshot a display (default: the one of your last screenshot, else 1), "all"
-        displays, one window (an id from list_windows or an app name) or a region
-        [x, y, width, height] in pixels of a display screenshot. detail="high" shows a window
-        or region at full sharpness. scale (0.25..1.0) gives a smaller, cheaper overview; it is
+        """Screenshot a display (default: the one of your last screenshot, else 1; after a
+        window screenshot, that window again, until you pass display=N), "all" displays, one
+        window (an id from list_windows or an app name) or a region [x, y, width, height] in
+        pixels of a display screenshot. detail="high" shows a window or region at full
+        sharpness. scale (0.25..1.0) gives a smaller, cheaper overview; it is
         kept for the screenshots after your actions until you take this kind again. You can
         click in the pixels of any of these."""
         if not MIN_SCALE <= scale <= MAX_SCALE:
@@ -581,16 +591,24 @@ def build_server(
         again = display is None and window is None and region is None and rt.window_mode()
         key: SpaceKey = ("frame" if window is not None or region is not None or again
                          else display if display is not None else rt.default_target())
-        rt.scales[key] = scale
-        if again:
-            return rt.window_again(None, settle=False)
-        if window is not None:
-            if display is not None or region is not None:
-                raise ToolError("Pass window alone, without display or region.")
-            return rt.window_shot(str(window), detail)
-        if region is not None:
-            return region_shot(display, region, detail)
-        return rt.shot(display)
+        kept = rt.scales.get(key)
+        rt.scales[key] = scale  # the shot reads it; a refused or failed one leaves it as it was
+        try:
+            if again:
+                return rt.window_again(None, settle=False)
+            if window is not None:
+                if display is not None or region is not None:
+                    raise ToolError("Pass window alone, without display or region.")
+                return rt.window_shot(str(window), detail)
+            if region is not None:
+                return region_shot(display, region, detail)
+            return rt.shot(display)
+        except BaseException:
+            if kept is None:
+                rt.scales.pop(key, None)
+            else:
+                rt.scales[key] = kept
+            raise
 
     def region_shot(display: Target | None, region: list[float], detail: Detail) -> list[Any]:
         if len(region) != 4 or region[2] <= 0 or region[3] <= 0:
@@ -854,7 +872,8 @@ def build_server(
             with control.acting(None):
                 r = front_receiver(backend)
                 act.press_combo(parse_combo(combo))
-            return rt.done(f"{kind} done{arrow(r)}.", None, screenshot)
+            # Mission Control and the like change the whole screen: never a window
+            return rt.done(f"{kind} done{arrow(r)}.", None, "display" if screenshot else False)
         if kind in ("pinch", "rotate") and amount is None:
             raise ToolError(f"{kind} needs amount.")
         if kind == "swipe" and direction is None:
