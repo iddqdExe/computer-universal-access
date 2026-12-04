@@ -226,6 +226,7 @@ _PROTOTYPES: dict[str, dict[str, tuple[Any, ...]]] = {
         "ReleaseDC": (INT, HWND, HDC),
         "EnumDisplayMonitors": (BOOL, HDC, POINTER(RECT), MONITORENUMPROC, LPARAM),
         "GetMonitorInfoW": (BOOL, HMONITOR, POINTER(MONITORINFOEXW)),
+        "MonitorFromRect": (HMONITOR, POINTER(RECT), DWORD),
         "GetDisplayConfigBufferSizes": (LONG, UINT, POINTER(UINT), POINTER(UINT)),
         "QueryDisplayConfig": (LONG, UINT, POINTER(UINT), POINTER(DISPLAYCONFIG_PATH_INFO),
                                POINTER(UINT), POINTER(DISPLAYCONFIG_MODE_INFO), LPVOID),

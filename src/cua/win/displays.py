@@ -6,7 +6,6 @@ scale is 1.0. The Windows scale setting (150 %) only goes into the name, for the
 
 from __future__ import annotations
 
-import re
 from ctypes import byref, sizeof
 
 from ..core.geometry import Display, Rect, assign_indexes
@@ -19,23 +18,35 @@ QDC_ONLY_ACTIVE_PATHS = 0x2
 DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME = 1
 DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME = 2
 ERROR_SUCCESS, ERROR_INSUFFICIENT_BUFFER = 0, 122
+# DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL, _DISPLAYPORT_EMBEDDED and _UDI_EMBEDDED: a laptop's
+# or tablet's own panel
+INTERNAL_OUTPUTS = frozenset({0x80000000, 11, 13})
 _QUERY_ATTEMPTS = 3  # the layout may change between asking for the sizes and for the paths
 
 
 def display_from(device: str, rect: tuple[int, int, int, int], primary: bool,
-                 friendly: str | None, scale_percent: int) -> Display:
+                 name: str | None, scale_percent: int) -> Display:
     """A Display (index 0: assign_indexes numbers them) from a monitor's GDI device name
-    (\\\\.\\DISPLAY2), its rcMonitor as (left, top, right, bottom), its own name if Windows
-    knows it and the Windows scale."""
+    (\\\\.\\DISPLAY2), its rcMonitor as (left, top, right, bottom), its name if Windows
+    knows one (monitor_name) and the Windows scale.
+
+    A monitor without a name is a "Display" with no number: the agent would take one for the
+    display's index, which counts from the primary display."""
     left, top, right, bottom = rect
-    number = re.search(r"(\d+)$", device)
-    name = friendly or (f"Display {number.group(1)}" if number else device)
-    return Display(0, device, f"{name} ({scale_percent}%)",
+    return Display(0, device, f"{name or 'Display'} ({scale_percent}%)",
                    Rect(left, top, right - left, bottom - top), 1.0, primary)
 
 
+def monitor_name(friendly: str, output_technology: int) -> str | None:
+    """A monitor's own name from its EDID (DELL U2720Q), else "Built-in display" for a laptop's
+    panel; None if neither."""
+    if friendly:
+        return friendly
+    return "Built-in display" if output_technology in INTERNAL_OUTPUTS else None
+
+
 def list_displays() -> list[Display]:
-    names = _friendly_names()
+    names = _monitor_names()
     result = []
     for monitor in _monitors():
         info = api.MONITORINFOEXW(cbSize=sizeof(api.MONITORINFOEXW))
@@ -62,9 +73,9 @@ def _monitors() -> list[int]:
     return found
 
 
-def _friendly_names() -> dict[str, str]:
-    """GDI device name (\\\\.\\DISPLAY1) -> the monitor's own name (DELL U2720Q) from its EDID;
-    a monitor Windows cannot name (no EDID, a remote session) is left out."""
+def _monitor_names() -> dict[str, str]:
+    """GDI device name (\\\\.\\DISPLAY1) -> the monitor's name (monitor_name); a monitor
+    without one (an external one without EDID, a remote session) is left out."""
     names: dict[str, str] = {}
     for path in _active_paths():
         source = api.DISPLAYCONFIG_SOURCE_DEVICE_NAME()
@@ -76,10 +87,12 @@ def _friendly_names() -> dict[str, str]:
             DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME, sizeof(target),
             path.targetInfo.adapterId, path.targetInfo.id)
         get = api.user32.DisplayConfigGetDeviceInfo
-        if (get(byref(source)) == ERROR_SUCCESS and get(byref(target)) == ERROR_SUCCESS
-                and target.monitorFriendlyDeviceName):
+        if get(byref(source)) != ERROR_SUCCESS or get(byref(target)) != ERROR_SUCCESS:
+            continue
+        name = monitor_name(target.monitorFriendlyDeviceName, target.outputTechnology)
+        if name:
             # a cloned source shows on several monitors: it takes the first one's name
-            names.setdefault(source.viewGdiDeviceName, target.monitorFriendlyDeviceName)
+            names.setdefault(source.viewGdiDeviceName, name)
     return names
 
 

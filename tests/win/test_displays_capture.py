@@ -9,14 +9,17 @@ from cua.core.backend import BackendError
 from cua.core.geometry import Display, Rect
 from cua.win import WinBackend, api, capture, displays
 from cua.win.capture import bgra_to_image
-from cua.win.displays import display_from
+from cua.win.displays import display_from, monitor_name
 
 PRIMARY = 1  # MONITORINFOF_PRIMARY
 QDC_ONLY_ACTIVE_PATHS, GET_SOURCE_NAME, GET_TARGET_NAME = 0x2, 1, 2
 ERROR_INSUFFICIENT_BUFFER, ERROR_ACCESS_DENIED = 122, 5
 ADAPTER = 0x5A  # LowPart of the LUID of the one display adapter
 SRCCOPY, CAPTUREBLT, DI_NORMAL, CURSOR_SHOWING = 0x00CC0020, 0x40000000, 0x0003, 0x1
+MONITOR_DEFAULTTONULL = 0
 LOCKED = "Screen capture failed; the screen may be locked. Ask the user to unlock it."
+INTERNAL, DISPLAYPORT_EMBEDDED, UDI_EMBEDDED = 0x80000000, 11, 13  # output technologies
+HDMI, DISPLAYPORT_EXTERNAL, OTHER = 5, 10, 0xFFFFFFFF
 
 
 @pytest.fixture(autouse=True)
@@ -36,8 +39,26 @@ def test_display_from_monitor_info_negative_rect():
 def test_display_name_shows_windows_scale():
     assert display_from("\\\\.\\DISPLAY1", (0, 0, 3840, 2160), True, "DELL U2720Q",
                         150).name == "DELL U2720Q (150%)"
+
+
+def test_a_display_without_a_name_has_no_number_to_mistake_for_its_index():
+    # an agent reads "Display 2 (100%)" as display=2, whatever index it has
     assert display_from("\\\\.\\DISPLAY2", (0, 0, 1920, 1080), False, None,
-                        100).name == "Display 2 (100%)"
+                        100).name == "Display (100%)"
+    assert display_from("\\\\.\\DISPLAY1", (0, 0, 1920, 1080), True, "Built-in display",
+                        125).name == "Built-in display (125%)"
+
+
+@pytest.mark.parametrize("technology", [INTERNAL, DISPLAYPORT_EMBEDDED, UDI_EMBEDDED])
+def test_an_unnamed_internal_panel_is_the_built_in_display(technology):
+    assert monitor_name("", technology) == "Built-in display"
+    assert monitor_name("Color LCD", technology) == "Color LCD"
+
+
+@pytest.mark.parametrize("technology", [HDMI, DISPLAYPORT_EXTERNAL, OTHER])
+def test_an_unnamed_external_monitor_has_no_name(technology):
+    assert monitor_name("", technology) is None
+    assert monitor_name("DELL U2720Q", technology) == "DELL U2720Q"
 
 
 def test_bgra_to_image():
@@ -57,8 +78,10 @@ class FakeMonitors:
             12: (r"\\.\DISPLAY1", (0, 0, 2560, 1440), PRIMARY, 96),
             13: None,
         }
-        # (source id, its GDI device name, target id, the monitor's friendly name)
-        self.paths = [(0, r"\\.\DISPLAY1", 7, ""), (1, r"\\.\DISPLAY2", 8, "DELL U2720Q")]
+        # (source id, its GDI device name, target id, the monitor's friendly name, its output
+        # technology)
+        self.paths = [(0, r"\\.\DISPLAY1", 7, "", HDMI),
+                      (1, r"\\.\DISPLAY2", 8, "DELL U2720Q", DISPLAYPORT_EXTERNAL)]
         self.query_status = [ERROR_INSUFFICIENT_BUFFER, 0]  # the layout changed meanwhile
 
     def EnumDisplayMonitors(self, dc, clip, proc, data):
@@ -95,7 +118,7 @@ class FakeMonitors:
         status = self.query_status.pop(0)
         if status:
             return status
-        for path, (source, _, target, _) in zip(paths, self.paths, strict=False):
+        for path, (source, _, target, _, _) in zip(paths, self.paths, strict=False):
             path.sourceInfo.adapterId.LowPart, path.sourceInfo.id = ADAPTER, source
             path.targetInfo.adapterId.LowPart, path.targetInfo.id = ADAPTER, target
         count._obj.value = len(self.paths)
@@ -106,11 +129,11 @@ class FakeMonitors:
         header = packet.header
         assert header.size == ctypes.sizeof(packet) and header.adapterId.LowPart == ADAPTER
         if header.type == GET_SOURCE_NAME:
-            packet.viewGdiDeviceName = next(g for s, g, _, _ in self.paths if s == header.id)
+            packet.viewGdiDeviceName = next(g for s, g, _, _, _ in self.paths if s == header.id)
         else:
             assert header.type == GET_TARGET_NAME
-            name = next(f for _, _, t, f in self.paths if t == header.id)
-            packet.monitorFriendlyDeviceName = name
+            name, technology = next((f, o) for _, _, t, f, o in self.paths if t == header.id)
+            packet.monitorFriendlyDeviceName, packet.outputTechnology = name, technology
         return 0
 
 
@@ -126,20 +149,25 @@ def monitors(fake_dll):
 
 def test_list_displays_names_each_monitor_and_numbers_the_primary_first(monitors):
     assert displays.list_displays() == [
-        Display(1, r"\\.\DISPLAY1", "Display 1 (100%)", Rect(0, 0, 2560, 1440), 1.0, True),
+        Display(1, r"\\.\DISPLAY1", "Display (100%)", Rect(0, 0, 2560, 1440), 1.0, True),
         Display(2, r"\\.\DISPLAY2", "DELL U2720Q (150%)", Rect(-1920, -200, 1920, 1080), 1.0,
                 False),
     ]
     assert monitors.query_status == []  # asked again after the layout changed
 
 
-def test_list_displays_falls_back_to_display_numbers_without_display_config(monitors):
+def test_list_displays_names_a_laptop_panel_the_built_in_display(monitors):
+    monitors.paths[0] = (0, r"\\.\DISPLAY1", 7, "", INTERNAL)
+    assert [d.name for d in displays.list_displays()] == ["Built-in display (100%)",
+                                                          "DELL U2720Q (150%)"]
+
+
+def test_list_displays_falls_back_to_unnumbered_names_without_display_config(monitors):
     monitors.query_status = [ERROR_ACCESS_DENIED]
-    assert [d.name for d in displays.list_displays()] == ["Display 1 (100%)",
-                                                          "Display 2 (150%)"]
+    assert [d.name for d in displays.list_displays()] == ["Display (100%)", "Display (150%)"]
 
 
-SMALL = Display(2, r"\\.\DISPLAY2", "Display 2 (100%)", Rect(-64, -32, 64, 32), 1.0, False)
+SMALL = Display(2, r"\\.\DISPLAY2", "Display (100%)", Rect(-64, -32, 64, 32), 1.0, False)
 SCREEN_BGRX = bytes([48, 32, 16, 0])  # every pixel of the fake screen: RGB (16, 32, 48)
 STOCK_BITMAP = 1  # the 1x1 bitmap a new memory DC holds
 CURSOR = 77
@@ -158,6 +186,7 @@ class FakeGdi:
         self.calls: list[tuple] = []
         self.fail: str | None = None  # the name of a call that fails
         self.cursor = (CURSOR_SHOWING, -30, -15)  # flags, x, y
+        self.monitor: int | None = 5  # the monitor MonitorFromRect finds; None: none is there
 
     def _new(self, kind: str) -> int:
         handle = 100 + len(self.made)
@@ -167,6 +196,11 @@ class FakeGdi:
     def _release(self, handle: int, kind: str) -> int:
         assert self.live.pop(handle) == kind
         return 1
+
+    def MonitorFromRect(self, rect, flags):
+        r = rect._obj
+        self.calls.append(("MonitorFromRect", r.left, r.top, r.right, r.bottom, flags))
+        return self.monitor
 
     def GetDC(self, hwnd):
         assert hwnd is None
@@ -250,7 +284,7 @@ class FakeGdi:
 def gdi(fake_dll):
     g = FakeGdi()
     fake_dll("user32", **{name: getattr(g, name) for name in (
-        "GetDC", "ReleaseDC", "GetCursorInfo", "GetIconInfo", "DrawIconEx")})
+        "MonitorFromRect", "GetDC", "ReleaseDC", "GetCursorInfo", "GetIconInfo", "DrawIconEx")})
     fake_dll("gdi32", **{name: getattr(g, name) for name in (
         "CreateCompatibleDC", "DeleteDC", "CreateDIBSection", "SelectObject", "DeleteObject",
         "BitBlt", "GdiFlush")})
@@ -262,6 +296,7 @@ def test_capture_blits_the_display_into_a_top_down_dib_with_the_cursor(gdi):
     assert (image.mode, image.size) == ("RGB", (64, 32))
     assert image.getextrema() == ((16, 16), (32, 32), (48, 48))  # read after GdiFlush
     assert gdi.calls == [
+        ("MonitorFromRect", -64, -32, 0, 0, MONITOR_DEFAULTTONULL),
         ("CreateDIBSection", ctypes.sizeof(api.BITMAPINFOHEADER), 64, -32, 1, 32, 0, 0, None, 0),
         ("BitBlt", "memory dc", 0, 0, 64, 32, "screen dc", -64, -32, SRCCOPY | CAPTUREBLT),
         # the cursor at (-30, -15) with its hotspot at (4, 2), in the display's pixels
@@ -274,7 +309,7 @@ def test_capture_blits_the_display_into_a_top_down_dib_with_the_cursor(gdi):
 def test_a_hidden_cursor_is_not_drawn(gdi):
     gdi.cursor = (0, 0, 0)
     capture.capture(SMALL)
-    assert [c[0] for c in gdi.calls] == ["CreateDIBSection", "BitBlt"]
+    assert [c[0] for c in gdi.calls] == ["MonitorFromRect", "CreateDIBSection", "BitBlt"]
     assert gdi.live == {}
 
 
@@ -290,6 +325,15 @@ def test_a_failed_capture_releases_every_handle(gdi, call, message):
     with pytest.raises(BackendError, match=message):
         capture.capture(SMALL)
     assert gdi.live == {}
+
+
+def test_capture_of_a_display_no_longer_connected_fails_before_any_gdi_work(gdi):
+    gdi.monitor = None
+    with pytest.raises(BackendError, match=r"^Display 2 is no longer connected; take a new "
+                                           r"screenshot\.$"):
+        capture.capture(SMALL)
+    assert [c[0] for c in gdi.calls] == ["MonitorFromRect"]
+    assert gdi.made == {}
 
 
 def test_win_backend_lists_displays_and_captures_them(fake_dll, monkeypatch):
