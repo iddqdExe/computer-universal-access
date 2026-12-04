@@ -104,3 +104,26 @@ def test_sleep_until_waits_for_the_deadline():
     deadline = time.perf_counter() + 0.05
     c.sleep_until(deadline)
     assert time.perf_counter() >= deadline
+
+
+def test_watch_raises_for_a_stop_after_it_or_a_cancel_of_its_call_only():
+    c = Control(HeldRegistry())
+    c.stop("hotkey")
+    before = c.watch()
+    before()  # stopped before the read began: reading works while stopped
+    c.resume()
+    scope, other = CallScope(), CallScope()
+    with c.call_scope(scope):
+        check = c.watch()
+    check()
+    c.cancel(other)
+    check()  # another call's cancel
+    c.cancel(scope)
+    with pytest.raises(Interrupted):
+        check()
+    unscoped = c.watch()
+    c.stop("hotkey")
+    with pytest.raises(Stopped):
+        unscoped()
+    with pytest.raises(Stopped):
+        before()  # a stop after it, though stopped before too

@@ -6,6 +6,7 @@ Scroll sign convention: dy > 0 scrolls up, dx > 0 scrolls left (wheel semantics)
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
@@ -77,6 +78,15 @@ class UIElement:
     focused: bool
     bounds: Rect
     hidden: bool = False  # centre lies outside its window or a scroll area it is in
+
+
+class ElementList(list[UIElement]):
+    """ui_tree's elements, with a note for the agent when the list is incomplete (a walk
+    that stopped at its time limit); a plain list has no note."""
+
+    def __init__(self, elements: Iterable[UIElement] = (), note: str = "") -> None:
+        super().__init__(elements)
+        self.note = note
 
 
 class Backend(Protocol):

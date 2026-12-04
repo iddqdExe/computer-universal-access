@@ -12,7 +12,7 @@ from PIL import Image as PILImage
 
 import cua.server
 from cua.config import Settings
-from cua.core.backend import BackendError, UIElement, Unsupported, WindowInfo
+from cua.core.backend import BackendError, ElementList, UIElement, Unsupported, WindowInfo
 from cua.core.geometry import Rect, fit_size
 from cua.fake import FakeBackend
 from cua.server import INSTRUCTIONS, build_server, instructions
@@ -190,6 +190,29 @@ async def test_ui_tree_marks_elements_scrolled_out_of_view(server, fake):
         rows = text(await c.call_tool("ui_tree", {})).splitlines()
     assert rows[0].startswith('e1 AXButton "Top" display 1')
     assert rows[1] == 'e2 AXButton "Deep" out of view (scroll to it)'
+
+
+async def test_ui_tree_ends_with_the_note_of_an_incomplete_list(server, fake):
+    elements = [UIElement("e1", "Button", "OK", "", True, False, Rect(100, 100, 50, 20))]
+    fake.elements = elements
+    async with Client(server) as c:
+        whole = text(await c.call_tool("ui_tree", {}))
+        fake.ui_tree = lambda *args: ElementList(elements, note="Only part of the elements.")
+        part = text(await c.call_tool("ui_tree", {}))
+    assert len(whole.splitlines()) == 1  # a plain list, as the Mac gives: no note
+    assert part == f"{whole}\nOnly part of the elements."
+
+
+def test_a_backend_that_can_end_a_walk_gets_the_control(tmp_path):
+    class Binding(FakeBackend):
+        bound = None
+
+        def bind_control(self, control):
+            self.bound = control
+
+    backend = Binding([MAIN])
+    _, rt = build_server(backend, Settings("ctrl+alt+esc", 30.0, 0, tmp_path))
+    assert backend.bound is rt.control
 
 
 async def test_click_element_does_not_click_blindly_at_an_element_out_of_view(server, fake):

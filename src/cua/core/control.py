@@ -50,6 +50,7 @@ class Control:
         self._state: State = "idle"
         self._scopes: set[CallScope] = set()
         self._local = threading.local()
+        self._stops = 0  # how many times the user stopped
 
     @property
     def state(self) -> State:
@@ -58,6 +59,7 @@ class Control:
     def stop(self, reason: str) -> None:
         with self._lock:
             self._state = "stopped"
+            self._stops += 1
             scopes = list(self._scopes)
         for scope in scopes:
             scope.wake.set()
@@ -96,6 +98,20 @@ class Control:
             self._local.scope = None
             with self._lock:
                 self._scopes.discard(scope)
+
+    def watch(self) -> Callable[[], None]:
+        """A check for a long read on this thread (a ui_tree walk), which works while stopped:
+        it raises Stopped once the user stops after this call, Interrupted once this thread's
+        call is cancelled; a stop before this call does not count."""
+        stops, scope = self._stops, self._scope()
+
+        def check() -> None:
+            if self._stops != stops:
+                raise Stopped()
+            if scope is not None and scope.cancelled:
+                raise Interrupted()
+
+        return check
 
     def cancel(self, scope: CallScope) -> None:
         """The client gave up on this call: stop it and release everything held."""

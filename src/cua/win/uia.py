@@ -3,8 +3,12 @@
 walk is the walk of cua.macos.ax over plain Nodes: depth first, ids e1, e2, ... in that order
 until the next walk, the same limits, an element hidden when it is off screen or its centre lies
 outside its window or a scrolling container, and the same error once the app has kept a walk
-waiting. It needs no UI Automation, so it is tested on any OS. UIATree reads the Nodes through
-UI Automation with comtypes, which only Windows has; it is imported on first use.
+waiting. Besides, a walk ends after WALK_LIMIT_S with what it found and a note saying so, and
+when the user stops or the call is cancelled. It needs no UI Automation, so it is tested on any
+OS. UIATree reads the Nodes through UI Automation with comtypes, which only Windows has; it is
+imported on first use. Reading a Node is one request to the app: the element's children come
+with their properties in it (a cache request for the element and its children in the control
+view), so a walk asks the app once for each element it visits, however many children it has.
 
 COM: the server calls the backend from worker threads, and every thread that uses UI Automation
 enters COM's multithreaded apartment (MTA) first, once. Objects made on one MTA thread work on
@@ -23,7 +27,14 @@ from ctypes import byref
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from ..core.backend import AppWindow, BackendError, UIElement, Unsupported, WindowInfo
+from ..core.backend import (
+    AppWindow,
+    BackendError,
+    ElementList,
+    UIElement,
+    Unsupported,
+    WindowInfo,
+)
 from ..core.geometry import Rect
 from . import api, windows
 
@@ -73,11 +84,16 @@ UIA_TIMEOUT_MS = 1500
 STALL_LIMIT_S = UIA_TIMEOUT_MS / 1000 * 1.5
 NOT_ANSWERING = ("{app} is not answering Accessibility requests (it may be busy or hung); "
                  "wait a moment and try again, or take a screenshot.")
+# An app that answers each request in time but slowly ends a walk here, with what it found.
+WALK_LIMIT_S = 10.0
+PARTIAL = ("Only part of the elements: {app} answers slowly, and ui_tree stopped after "
+           "{seconds:g} s. The ids listed work; scope=\"window\" or a smaller max_elements "
+           "reads less.")
 
 COINIT_MULTITHREADED = 0
 UIA_E_ELEMENTNOTAVAILABLE = 0x80040201
 UIA_E_TIMEOUT = 0x80131505
-TREE_SCOPE_ELEMENT = 1
+TREE_SCOPE_ELEMENT, TREE_SCOPE_CHILDREN = 1, 2
 VALUE = 30045  # UIA_ValueValuePropertyId
 # Name, ControlType, ValueValue, IsEnabled, HasKeyboardFocus, BoundingRectangle, IsOffscreen
 NODE_PROPERTIES = (30005, 30003, VALUE, 30010, 30008, 30001, 30022)
@@ -126,24 +142,38 @@ def _text(value: str) -> str:
     return text if len(text) <= VALUE_LIMIT else text[: VALUE_LIMIT - 1] + "…"
 
 
+def _go_on() -> None:
+    """A check that never stops a walk."""
+
+
 def walk(
     roots: list[object],
     read: Callable[[object], Node | None],
     interactive_only: bool,
     max_elements: int,
     app: str = "The app",
-) -> tuple[list[UIElement], dict[str, object]]:
+    check: Callable[[], None] = _go_on,
+) -> tuple[ElementList, dict[str, object]]:
     """Depth first from each root in turn: the elements listed, with ids e1, e2, ... in that
     order, and the element each id stands for. read gives an element's Node, None when its app
     did not answer in time; once such requests have taken STALL_LIMIT_S, BackendError
-    NOT_ANSWERING names app."""
-    out: list[UIElement] = []
+    NOT_ANSWERING names app. After WALK_LIMIT_S the walk ends: with the elements found so far
+    and the PARTIAL note, or NOT_ANSWERING if there are none. check runs before each read and
+    raises to end the walk (the user stopped, the call was cancelled)."""
+    out = ElementList()
     elements: dict[str, object] = {}
     # Each entry carries the area its element can be seen in (None: unknown, so visible).
     stack: list[tuple[object, int, Rect | None]] = [(root, 0, None) for root in reversed(roots)]
     visited = 0
     stalled = 0.0  # seconds spent on requests the app did not answer
+    deadline = time.monotonic() + WALK_LIMIT_S
     while stack and len(out) < max_elements and visited < MAX_VISITED:
+        check()
+        if time.monotonic() >= deadline:
+            if not out:
+                raise BackendError(NOT_ANSWERING.format(app=app))
+            out.note = PARTIAL.format(app=app, seconds=WALK_LIMIT_S)
+            break
         element, depth, clip = stack.pop()
         visited += 1
         asked = time.monotonic()
@@ -261,18 +291,23 @@ class _Client:
             raise BackendError(f"UI Automation is not available: {exc}") from None
         self._module = module
         self._automation = automation
-        self._walker = automation.ControlViewWalker
         self._nodes = self._request(NODE_PROPERTIES)
+        # the element's children in the control view (as ControlViewWalker finds them), each
+        # with its properties, in the request that refreshes the element
+        self._family = self._request(NODE_PROPERTIES, TREE_SCOPE_ELEMENT | TREE_SCOPE_CHILDREN)
+        self._family.TreeFilter = automation.ControlViewCondition
         self._presses = self._request(
             [available for _, available, _, _ in PRESSES] + [DEFAULT_ACTION])
 
     def desktop_root(self) -> Any:
         return self._automation.GetRootElement()
 
-    def _request(self, properties: list[int] | tuple[int, ...]) -> Any:
-        """A cache request: these properties of the element alone, fetched with it in one call."""
+    def _request(self, properties: list[int] | tuple[int, ...],
+                 scope: int = TREE_SCOPE_ELEMENT) -> Any:
+        """A cache request: these properties of the element (scope: and of its children),
+        fetched with it in one call."""
         request = self._automation.CreateCacheRequest()
-        request.TreeScope = TREE_SCOPE_ELEMENT
+        request.TreeScope = scope
         for p in properties:
             request.AddProperty(p)
         return request
@@ -289,18 +324,17 @@ class _Client:
         return found
 
     def node(self, element: Any) -> Node | None:
-        """The element's cached properties and its children, each fetched with its own; None if
-        its app did not answer."""
+        """The element's cached properties and its children, which come with theirs in one
+        request to the app; None if the app did not answer."""
         children: list[object] = []
         try:
-            child = self._walker.GetFirstChildElementBuildCache(element, self._nodes)
-            while child and len(children) < MAX_VISITED:
-                children.append(child)
-                child = self._walker.GetNextSiblingElementBuildCache(child, self._nodes)
+            found = element.BuildUpdatedCache(self._family).GetCachedChildren()
+            if found:  # NULL when the element has no children
+                children = [found.GetElement(k) for k in range(min(found.Length, MAX_VISITED))]
         except COMError as exc:
             if exc.hresult & 0xFFFFFFFF == UIA_E_TIMEOUT:
                 return None
-            # otherwise it has gone or its provider failed: the children found so far
+            # otherwise it has gone or its provider failed: no children
         r = element.CachedBoundingRectangle
         value = element.GetCachedPropertyValue(VALUE)  # not a str when it has no value
         return Node(
@@ -349,15 +383,18 @@ class UIATree:
         return self._client().desktop_root() is not None
 
     def tree(
-        self, scope: Literal["window", "app"], interactive_only: bool, max_elements: int
-    ) -> list[UIElement]:
+        self, scope: Literal["window", "app"], interactive_only: bool, max_elements: int,
+        check: Callable[[], None] | None = None,
+    ) -> ElementList:
+        """check: see walk; None never ends it."""
         uia = self._client()
         front = windows.front_window()
         if front is None:
             raise BackendError(NO_FRONT)
         listed = windows.list_windows() if scope == "app" else []
         roots = uia.roots(root_windows(scope, front, listed), front.app)
-        out, elements = walk(roots, uia.node, interactive_only, max_elements, app=front.app)
+        out, elements = walk(roots, uia.node, interactive_only, max_elements, app=front.app,
+                             check=check or _go_on)
         with self._lock:
             self._elements, self._app = elements, front.app
         return out

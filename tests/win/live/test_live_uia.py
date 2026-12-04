@@ -3,7 +3,8 @@ its button and focus given to its one-line edit. UI Automation names the one-lin
 and the multi-line memo a Document (an Edit on some Windows versions).
 
 Each test reads the tree of the active window, so it first makes sure that is the test window
-(require_front). No mouse or keyboard input is sent."""
+(require_front), except the one that reads the test window by its handle. No mouse or keyboard
+input is sent."""
 
 import threading
 import time
@@ -11,6 +12,7 @@ import time
 import pytest
 
 from cua.core.backend import Unsupported
+from cua.win import uia
 from cua.win.testwindow import BUTTON_TITLE, TITLE
 
 from .helpers import require_front
@@ -88,3 +90,31 @@ def test_ui_press_of_an_edit_is_unsupported(backend, target):
     edit = text_at(backend.ui_tree("window", True, 300), target.rects["edit"])
     with pytest.raises(Unsupported, match=rf"^{edit.id} cannot be pressed through UI Automation"):
         backend.ui_press(edit.id)
+
+
+def test_children_in_one_request_are_those_the_control_view_walker_finds(backend, target):
+    """A node's children come in one cache request (the control view): over the whole test
+    window, the same elements in the same order as ControlViewWalker gives them one request at
+    a time."""
+    client = backend._ui._client()
+    (root,) = client.roots([target.hwnd], TITLE)
+    walker = client._automation.ControlViewWalker
+
+    def one_at_a_time(element):
+        node = client.node(element)
+        assert node is not None
+        node.children = []
+        child = walker.GetFirstChildElementBuildCache(element, client._nodes)
+        while child:
+            node.children.append(child)
+            child = walker.GetNextSiblingElementBuildCache(child, client._nodes)
+        return node
+
+    def listed(read):
+        out, _ = uia.walk([root], read, False, 1000)
+        assert out.note == ""
+        return [(e.role, e.name, e.value, e.enabled, e.bounds, e.hidden) for e in out]
+
+    batched = listed(client.node)
+    assert len(batched) >= 5 and ("Button", BUTTON_TITLE) in [e[:2] for e in batched], batched
+    assert batched == listed(one_at_a_time)

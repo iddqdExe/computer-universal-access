@@ -434,6 +434,9 @@ def build_server(
 ) -> tuple[MCPServer, Runtime]:
     held = HeldRegistry(settings.idle_release_s)
     control = Control(held)
+    bind_control = getattr(backend, "bind_control", None)
+    if bind_control is not None:  # Windows: the stop hotkey and a cancel end a ui_tree walk
+        bind_control(control)
     rt = Runtime(
         backend=backend,
         settings=settings,
@@ -640,7 +643,9 @@ def build_server(
             row += " focused" if e.focused else ""
             place = OUT_OF_VIEW if e.hidden else rt.screen_rect(e.bounds, ds, fp)
             rows.append(f"{row} {place}")
-        return "\n".join(rows) or "No elements."
+        listed = "\n".join(rows) or "No elements."
+        note = getattr(elements, "note", "")  # an ElementList that is incomplete says why
+        return f"{listed}\n{note}" if note else listed
 
     @tool(action=False)
     def wait(ms: int, screenshot: bool = True) -> Any:

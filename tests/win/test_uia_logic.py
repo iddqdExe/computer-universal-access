@@ -3,11 +3,14 @@ the windows a walk starts at, COM errors and each thread's COM apartment (runs o
 on Windows)."""
 
 import threading
+from types import SimpleNamespace
 
 import pytest
 
 from cua.core.backend import AppWindow, BackendError, UIElement, WindowInfo
+from cua.core.control import CallScope, Control, Interrupted, Stopped
 from cua.core.geometry import Rect
+from cua.core.held import HeldRegistry
 from cua.win import WinBackend, uia
 from cua.win.uia import Node
 
@@ -146,6 +149,145 @@ def test_one_unanswered_request_does_not_end_a_walk(monkeypatch):
     assert [e.name for e in out] == ["ok"]
 
 
+def test_a_slow_app_ends_the_walk_at_its_time_limit_with_what_was_found(monkeypatch):
+    """Each answer comes in time, so the stall limit never counts it; the time limit does."""
+    clock = Clock()
+    monkeypatch.setattr(uia, "time", clock)
+    buttons = {f"b{k}": node("Button", Rect(k, 0, 1, 1), name=f"b{k}") for k in range(100)}
+    tree = {"win": node("Window", WINDOW, list(buttons)), **buttons}
+    read = []
+
+    def slow(element):
+        read.append(element)
+        clock.now += 1.0
+        return tree[element]
+
+    out, elements = uia.walk(["win"], slow, True, 300, app="Slow")
+    assert len(read) == uia.WALK_LIMIT_S == 10
+    assert [e.name for e in out] == [f"b{k}" for k in range(9)]
+    assert elements == {f"e{k + 1}": f"b{k}" for k in range(9)}
+    assert out.note == (
+        'Only part of the elements: Slow answers slowly, and ui_tree stopped after 10 s. The ids '
+        'listed work; scope="window" or a smaller max_elements reads less.')
+    out, _ = uia.walk(["b0"], tree.__getitem__, True, 300)
+    assert out.note == ""  # a whole list has no note
+
+
+def test_a_walk_that_found_nothing_by_its_time_limit_is_not_answering(monkeypatch):
+    clock = Clock()
+    monkeypatch.setattr(uia, "time", clock)
+
+    def slow(element):  # groups without a place on screen: nothing to list
+        clock.now += 1.0
+        return node("Group", None, [element + 1])
+
+    with pytest.raises(BackendError, match=r"^Slow is not answering Accessibility requests"):
+        uia.walk([0], slow, False, 300, app="Slow")
+
+
+def test_a_stop_or_a_cancel_ends_a_walk_but_a_stop_before_it_does_not():
+    control = Control(HeldRegistry())
+    tree = {"win": node("Window", WINDOW, ["a", "b", "c"]),
+            **{k: node("Button", Rect(0, 0, 1, 1), name=k) for k in "abc"}}
+    control.stop("hotkey")  # stopped already: reading still works
+    out, _ = uia.walk(["win"], tree.__getitem__, True, 300, check=control.watch())
+    assert [e.name for e in out] == ["a", "b", "c"]
+    control.resume()
+
+    def stopping(element):
+        if element == "a":
+            control.stop("hotkey")
+        return tree[element]
+
+    read = []
+    with pytest.raises(Stopped):
+        uia.walk(["win"], lambda e: read.append(e) or stopping(e), True, 300,
+                 check=control.watch())
+    assert read == ["win", "a"]
+    control.resume()
+
+    scope = CallScope()
+    with control.call_scope(scope):
+        check = control.watch()
+
+        def cancelling(element):
+            control.cancel(scope)
+            return tree[element]
+
+        with pytest.raises(Interrupted):
+            uia.walk(["win"], cancelling, True, 300, check=check)
+
+
+class FakeArray:
+    """An IUIAutomationElementArray."""
+
+    def __init__(self, items):
+        self.items = items
+        self.Length = len(items)
+
+    def GetElement(self, k):
+        return self.items[k]
+
+
+def com_error(hresult):
+    exc = uia.COMError(hresult, "failed", None)
+    exc.hresult = hresult
+    return exc
+
+
+class FakeElement:
+    """An IUIAutomationElement as _Client.node reads it: its cached properties, and the request
+    that brings its children (each request is a call to the app)."""
+
+    CachedBoundingRectangle = SimpleNamespace(left=10, top=20, right=60, bottom=40)
+    CachedControlType = 50000
+    CachedName = "OK"
+    CachedIsEnabled = 1
+    CachedHasKeyboardFocus = 0
+    CachedIsOffscreen = 0
+
+    def __init__(self, children=None, error=None):
+        self.children = children  # None: GetCachedChildren gives NULL
+        self.error = error
+        self.requests = []
+
+    def GetCachedPropertyValue(self, prop):
+        assert prop == uia.VALUE
+        return NOT_SUPPORTED
+
+    def BuildUpdatedCache(self, request):
+        self.requests.append(request)
+        if self.error is not None:
+            raise self.error
+        found = None if self.children is None else FakeArray(self.children)
+        return SimpleNamespace(GetCachedChildren=lambda: found)
+
+
+@pytest.fixture
+def client():
+    made = object.__new__(uia._Client)  # without UI Automation
+    made._family = "family request"
+    return made
+
+
+def test_a_node_and_all_its_children_take_one_request(client):
+    children = [object() for _ in range(uia.MAX_VISITED + 10)]
+    element = FakeElement(children)
+    n = client.node(element)
+    assert element.requests == ["family request"]
+    assert n.children == children[:uia.MAX_VISITED]
+    assert (n.role, n.name, n.value, n.enabled, n.focused, n.bounds, n.offscreen) == (
+        "Button", "OK", "", True, False, Rect(10, 20, 50, 20), False)
+    assert client.node(FakeElement(None)).children == []  # no children: NULL
+
+
+def test_a_node_whose_app_does_not_answer_is_none_and_one_gone_has_no_children(client):
+    timeout, gone = uia.UIA_E_TIMEOUT - (1 << 32), uia.UIA_E_ELEMENTNOTAVAILABLE - (1 << 32)
+    assert client.node(FakeElement([object()], error=com_error(timeout))) is None
+    n = client.node(FakeElement([object()], error=com_error(gone)))
+    assert n is not None and n.children == [] and n.name == "OK"
+
+
 def test_long_and_multiline_text_is_shortened():
     tree = {"memo": node("Edit", Rect(0, 0, 10, 10), name="Notes\r\nfor today",
                          value="line 1\r\nline 2\nline 3" + "x" * 100)}
@@ -273,4 +415,19 @@ def test_win_backend_hands_ui_calls_to_uia(fake_dll, monkeypatch):
     assert backend.ui_tree("app", False, 12) == ["el"]
     backend.ui_press("e1")
     backend.ui_focus("e2")
-    assert calls == [("app", False, 12), ("press", "e1"), ("focus", "e2")]
+    assert calls == [("app", False, 12, None), ("press", "e1"), ("focus", "e2")]
+
+
+def test_a_win_backend_bound_to_the_control_lets_a_stop_end_a_walk(fake_dll, monkeypatch):
+    fake_dll("user32", SetProcessDpiAwarenessContext=lambda context: 1)
+    checks = []
+    monkeypatch.setattr(uia.UIATree, "tree",
+                        lambda self, scope, only, limit, check: checks.append(check) or [])
+    control = Control(HeldRegistry())
+    backend = WinBackend()
+    backend.bind_control(control)
+    backend.ui_tree("window", True, 300)
+    checks[0]()  # nothing yet
+    control.stop("hotkey")
+    with pytest.raises(Stopped):
+        checks[0]()
