@@ -77,6 +77,8 @@ def test_to_info_carries_owner_and_exe():
         bounds=Rect(100, 50, 800, 600), layer=0, owner=str(0x99), exe="notepad")
     assert to_info(raw(), "Notepad", "notepad", 1).owner is None
     assert to_info(raw(), "Notepad", "notepad", 1).layer == 1
+    assert to_info(raw(), "Notepad", "notepad", 1).shell is False
+    assert to_info(raw(), "Windows Explorer", "explorer", 1, shell=True).shell is True
 
 
 # --- windows over a fake user32 and dwmapi ---------------------------------------------------
@@ -94,6 +96,8 @@ class FakeDesk:
         self.windows: dict[int, dict] = {}  # hwnd -> facts; top-level ones in Z order
         self.parent: dict[int, int] = {}  # child -> its parent
         self.foreground: int | None = None
+        self.shell: int | None = None  # what GetShellWindow finds: the desktop of the shell
+        self.shell_asked = 0
         self.hit: int | None = None  # what WindowFromPoint finds
         self.points: list[tuple[int, int]] = []
         self.calls: list[tuple] = []
@@ -179,6 +183,10 @@ class FakeDesk:
     def GetForegroundWindow(self):
         return self.foreground
 
+    def GetShellWindow(self):
+        self.shell_asked += 1
+        return self.shell
+
     def IsWindow(self, hwnd):
         return int(hwnd in self.windows)
 
@@ -239,8 +247,8 @@ def desk(fake_dll, monkeypatch):
         "EnumWindows", "EnumChildWindows", "GetWindowThreadProcessId", "GetClassNameW",
         "GetWindowTextLengthW", "GetWindowTextW", "GetWindowRect", "IsWindowVisible",
         "GetWindowLongW", "GetWindow", "WindowFromPoint", "GetAncestor", "GetForegroundWindow",
-        "IsWindow", "IsIconic", "ShowWindow", "SetForegroundWindow", "BringWindowToTop",
-        "AttachThreadInput", "SendInput")})
+        "GetShellWindow", "IsWindow", "IsIconic", "ShowWindow", "SetForegroundWindow",
+        "BringWindowToTop", "AttachThreadInput", "SendInput")})
     fake_dll("dwmapi", DwmGetWindowAttribute=d.DwmGetWindowAttribute)
     fake_dll("kernel32", GetCurrentThreadId=d.GetCurrentThreadId)
     d.named = []  # pids process_names was asked about
@@ -324,6 +332,38 @@ def test_window_at_nothing_there_is_none(desk):
     desk.hit = 2
     assert windows.window_at(5, 5) is None
     assert desk.named == []
+
+
+def test_bars_and_hosts_of_the_shell_process_are_shell_windows(desk):
+    desk.add(1, pid=20, cls="Progman", title="Program Manager")  # the shell window
+    desk.add(2, pid=20, cls="Shell_TrayWnd", ex_style=TOOL | TOPMOST)
+    desk.add(3, pid=20, cls="XamlExplorerHostIslandWindow", ex_style=TOPMOST)  # Alt+Tab
+    desk.add(4, pid=20, cls="#32768", ex_style=TOOL | TOPMOST)  # a folder's context menu
+    desk.add(5, pid=20, cls="CabinetWClass", title="Documents")  # a folder window
+    desk.add(6, pid=40, title="always on top", ex_style=TOPMOST)
+    desk.shell = 1
+    found = []
+    for hwnd in range(1, 7):
+        desk.hit = hwnd
+        w = windows.window_at(5, 5)
+        found.append((w.id, w.layer, w.shell))
+    assert found == [("1", -1, False), ("2", 1, True), ("3", 1, True), ("4", 1, False),
+                     ("5", 0, False), ("6", 1, False)]
+    assert desk.shell_asked == 4  # once a call, and only for a window above app windows
+    desk.foreground = 2
+    assert windows.front_window().window.shell is True
+    desk.foreground = 5
+    assert windows.front_window().window.shell is False
+    desk.shell_asked = 0
+    assert [w.id for w in windows.list_windows()] == ["5"]
+    assert desk.shell_asked == 0  # it lists app windows only
+
+
+def test_without_a_shell_no_window_is_a_shell_window(desk):
+    desk.add(2, pid=20, cls="Shell_TrayWnd", ex_style=TOOL | TOPMOST)
+    desk.hit = desk.foreground = 2
+    assert windows.window_at(5, 5).shell is False
+    assert windows.front_window().window.shell is False
 
 
 def test_front_window_is_the_foreground_window_and_its_app(desk):

@@ -43,6 +43,9 @@ class WindowInfo:
     layer: int = 0  # 0: an ordinary app window; menus, the Dock and the menu bar sit above
     owner: str | None = None  # id of the window this one is owned by (a dialog), if any
     exe: str = ""  # executable name without extension ("notepad"); empty where unknown
+    # the OS shell's own bar or host window (taskbar, tray overflow, Alt+Tab host), never part
+    # of an app's window
+    shell: bool = False
 
 
 HELPER_MAX_WIDTH = 120.0  # points

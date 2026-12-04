@@ -1,9 +1,10 @@
 """Live windows: the test window in the window list, under a point and in front, focus brought
-back to it from a second test window on top, and a dialog it owns.
+back to it from a second test window on top, a dialog it owns, and the taskbar as a shell window.
 
 The only input sent is the unassigned key focus_window may press while the second test window
 is the active window on top (require_front)."""
 
+import ctypes
 import time
 
 import pytest
@@ -11,7 +12,7 @@ import pytest
 from cua.win import api
 from cua.win.testwindow import TITLE, TestWindowProcess
 
-from .helpers import require_front
+from .helpers import require_front, unmet
 
 pytestmark = pytest.mark.live
 
@@ -103,3 +104,13 @@ def test_dialog_is_owned_by_target(backend, target):
             str(target.hwnd), target.pid, "python", f"{TITLE} dialog", 0)
     finally:
         api.user32.PostMessageW(dialog, WM_CLOSE, 0, 0)
+
+
+def test_window_at_the_taskbar_is_a_shell_window(backend):  # reads only: no input is sent
+    taskbar = api.user32.FindWindowExW(None, None, "Shell_TrayWnd", None)
+    r = api.RECT()
+    if not taskbar or not api.user32.GetWindowRect(taskbar, ctypes.byref(r)):
+        unmet("no taskbar")
+    w = backend.window_at((r.left + r.right) // 2, (r.top + r.bottom) // 2)
+    assert w is not None and (w.id, w.layer, w.shell, w.exe) == (
+        str(taskbar), 1, True, "explorer"), w

@@ -58,9 +58,12 @@ def _sheet_of(w: WindowInfo, tw: WindowInfo) -> bool:
 def _part_of(w: WindowInfo, tw: WindowInfo) -> bool:
     """w is tw itself, one of its app's menus and pop-ups (above ordinary windows), its sheet
     or a tiny helper window over it (an autocorrect bubble); never the app's desktop (below
-    them) or another window of the app."""
+    them), another window of the app or a shell window (the taskbar runs in explorer.exe, as
+    File Explorer's windows do)."""
     if w.id == tw.id:
         return True
+    if w.shell:
+        return False
     if w.owner is not None and w.owner == tw.id:
         return True
     if w.pid != tw.pid:
@@ -72,7 +75,8 @@ def _part_of(w: WindowInfo, tw: WindowInfo) -> bool:
 
 def check_target(backend: Backend, target: str, r: AppWindow | None) -> None:
     """target: an app name (any case) or a window id from list_windows. A window takes its own
-    menus, pop-ups and sheets."""
+    menus, pop-ups and sheets. A shell window (the taskbar) satisfies no target: it belongs to
+    no app, though it may share a process with one."""
     if target.isdigit():
         tw = next((w for w in backend.list_windows() if w.id == target), None)
         if tw is None:
@@ -80,7 +84,7 @@ def check_target(backend: Backend, target: str, r: AppWindow | None) -> None:
         w = r.window if r is not None else None
         if w is not None and _part_of(w, tw):
             return
-    elif r is not None:
+    elif r is not None and (r.window is None or not r.window.shell):
         name = target.casefold()
         exe = r.window.exe.casefold() if r.window is not None else ""
         if r.app.casefold() == name or (exe and exe == name):

@@ -254,6 +254,24 @@ async def test_a_window_target_may_be_sent_as_a_number(server, runtime, fake):
     assert not r.is_error, text(r)
 
 
+async def test_a_click_on_the_taskbar_passes_no_target_but_goes_without_one(server, runtime,
+                                                                           fake):
+    folder = WindowInfo("50", "Windows Explorer", 3, "Documents", Rect(100, 100, 600, 400),
+                        exe="explorer")
+    taskbar = WindowInfo("51", "Windows Explorer", 3, "", Rect(0, 1069, 1728, 48), layer=1,
+                         exe="explorer", shell=True)
+    fake.windows, fake.front = [taskbar, folder], 3
+    async with Client(server) as c:
+        p = await px(c, runtime, 500, 1090)
+        refused = [await c.call_tool("click", {**p, "target": t, "screenshot": False})
+                   for t in ("50", "explorer")]
+        assert calls(fake, "mouse_button") == []
+        clicked = await c.call_tool("click", {**p, "screenshot": False})
+    assert [r.is_error for r in refused] == [True, True]
+    assert 'it would go to Windows Explorer, not to the target "50"' in text(refused[0])
+    assert not clicked.is_error and calls(fake, "mouse_button")
+
+
 TARGETED = ["click", "drag", "key", "type_text", "scroll", "mouse_down"]
 
 

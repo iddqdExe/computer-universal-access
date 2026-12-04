@@ -3,7 +3,9 @@
 EnumWindows lists top-level windows front to back. A window's bounds are the frame DWM draws
 (DWMWA_EXTENDED_FRAME_BOUNDS), without the invisible resize borders GetWindowRect counts; its
 id is its HWND in decimal. A UWP app's window is an ApplicationFrameWindow of
-ApplicationFrameHost: the app is the process of the frame's CoreWindow child.
+ApplicationFrameHost: the app is the process of the frame's CoreWindow child. The taskbar runs
+in the shell's process (explorer.exe), as File Explorer's windows do, so it is marked a shell
+window: no target takes it.
 """
 
 from __future__ import annotations
@@ -22,7 +24,9 @@ from .input import tap_virtual_key
 
 WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_EX_TOOLWINDOW = 0x00000008, 0x00000020, 0x00000080
 WS_EX_LAYERED = 0x00080000
-ABOVE_CLASSES = frozenset({"#32768", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"})  # menus, taskbars
+MENU_CLASS = "#32768"
+# menus and the taskbars of the main and the other monitors
+ABOVE_CLASSES = frozenset({MENU_CLASS, "Shell_TrayWnd", "Shell_SecondaryTrayWnd"})
 DESKTOP_CLASSES = frozenset({"Progman", "WorkerW"})
 UWP_FRAME_CLASS = "ApplicationFrameWindow"
 UNASSIGNED_VK = 0xE8  # a key no keyboard layout and no program uses
@@ -68,16 +72,22 @@ def layer_of(raw: RawWindow, own_pid: int) -> int | None:
     return stack_layer(raw)
 
 
-def to_info(raw: RawWindow, app: str, exe: str, layer: int) -> WindowInfo:
+def is_shell(raw: RawWindow, layer: int, shell_pid: int | None) -> bool:
+    """A window of the shell's process above app windows (the taskbar, the tray overflow, the
+    Alt+Tab host), but not a menu: that is a folder window's context menu."""
+    return layer > 0 and shell_pid is not None and raw.pid == shell_pid and raw.cls != MENU_CLASS
+
+
+def to_info(raw: RawWindow, app: str, exe: str, layer: int, shell: bool = False) -> WindowInfo:
     left, top, right, bottom = raw.rect
     return WindowInfo(id=str(raw.hwnd), app=app, pid=raw.pid, title=raw.title,
                       bounds=Rect(left, top, right - left, bottom - top), layer=layer,
-                      owner=str(raw.owner) if raw.owner else None, exe=exe)
+                      owner=str(raw.owner) if raw.owner else None, exe=exe, shell=shell)
 
 
 def list_windows() -> list[WindowInfo]:
     """Ordinary windows (layer 0) of other processes, front to back; minimized ones too, which
-    focus_window restores."""
+    focus_window restores. None of them is a shell window (those lie above)."""
     own = os.getpid()
     names: dict[int, tuple[str, str]] = {}
     found = []
@@ -107,7 +117,7 @@ def window_at(gx: float, gy: float) -> WindowInfo | None:
                    None)
         if raw is None:
             return None
-    return to_info(raw, *procs.process_names(raw.pid), stack_layer(raw))
+    return _info(raw, *procs.process_names(raw.pid))
 
 
 def front_window() -> AppWindow | None:
@@ -119,7 +129,7 @@ def front_window() -> AppWindow | None:
         return None
     app, exe = procs.process_names(raw.pid)
     shown = raw.visible and not raw.cloaked
-    return AppWindow(raw.pid, app, to_info(raw, app, exe, stack_layer(raw)) if shown else None)
+    return AppWindow(raw.pid, app, _info(raw, app, exe) if shown else None)
 
 
 def focus_window(window_id: str) -> None:
@@ -151,6 +161,19 @@ def focus_window(window_id: str) -> None:
     finally:
         if attached:
             user32.AttachThreadInput(mine, theirs, False)
+
+
+def _info(raw: RawWindow, app: str, exe: str) -> WindowInfo:
+    """WindowInfo of a window of any layer; the shell is asked about only for one above app
+    windows."""
+    layer = stack_layer(raw)
+    return to_info(raw, app, exe, layer, layer > 0 and is_shell(raw, layer, _shell_pid()))
+
+
+def _shell_pid() -> int | None:
+    """The shell's process: that of its desktop window; None if no shell runs."""
+    desktop = api.user32.GetShellWindow()
+    return (_pid(desktop) or None) if desktop else None
 
 
 def _takes_clicks(raw: RawWindow, own_pid: int) -> bool:

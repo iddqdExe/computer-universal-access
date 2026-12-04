@@ -275,3 +275,30 @@ def test_an_empty_target_never_matches_an_empty_exe(fake):
     fake.windows = [w]
     with pytest.raises(WrongTarget):
         check_target(fake, "", AppWindow(7, "Notes", w))
+
+
+# Windows: File Explorer's folder windows share explorer.exe with the taskbar
+FOLDER = WindowInfo("50", "Windows Explorer", 3, "Documents", Rect(100, 100, 800, 600),
+                    exe="explorer")
+FOLDER_MENU = WindowInfo("52", "Windows Explorer", 3, "", Rect(150, 150, 200, 300), layer=1,
+                         exe="explorer")
+TASKBAR = WindowInfo("51", "Windows Explorer", 3, "", Rect(0, 1032, 1920, 48), layer=1,
+                     exe="explorer", shell=True)
+
+
+def test_a_shell_window_is_never_part_of_a_window_target(fake):
+    fake.windows = [TASKBAR, FOLDER_MENU, FOLDER]
+    r = pointer_receiver(fake, 500, 1050)
+    assert r.window == TASKBAR
+    with pytest.raises(WrongTarget, match='^it would go to Windows Explorer, not to the target '
+                                          '"50"$'):
+        check_target(fake, "50", r)
+    check_target(fake, "50", pointer_receiver(fake, 200, 200))  # the folder's context menu
+
+
+def test_a_shell_window_never_satisfies_an_app_name_target(fake):
+    for name in ("explorer", "Windows Explorer"):
+        with pytest.raises(WrongTarget):
+            check_target(fake, name, AppWindow(3, "Windows Explorer", TASKBAR))
+        check_target(fake, name, AppWindow(3, "Windows Explorer", FOLDER))
+        check_target(fake, name, AppWindow(3, "Windows Explorer", FOLDER_MENU))

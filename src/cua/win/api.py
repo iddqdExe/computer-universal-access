@@ -193,6 +193,7 @@ _PROTOTYPES: dict[str, dict[str, tuple[Any, ...]]] = {
         "UpdateWindow": (BOOL, HWND),
         "SetForegroundWindow": (BOOL, HWND),
         "GetForegroundWindow": (HWND,),
+        "GetShellWindow": (HWND,),
         "IsWindow": (BOOL, HWND),
         "IsWindowVisible": (BOOL, HWND),
         "IsIconic": (BOOL, HWND),
