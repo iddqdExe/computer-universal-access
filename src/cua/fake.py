@@ -35,6 +35,7 @@ SYSTEM_GESTURES = {
 
 class FakeBackend:
     platform = "fake"
+    click_activates = False
 
     def __init__(self, displays: list[Display] | None = None) -> None:
         default = [Display(0, "1", "Fake Display", Rect(0, 0, 1728, 1117), 2.0, True)]
@@ -48,6 +49,7 @@ class FakeBackend:
         self.front: int | None = None  # pid of the app in front
         self.focus_takes_effect = True  # focus_window brings a known window forward
         self.host: int | None = FAKE_HOST_PID
+        self.blocked: dict[int, str] = {}  # pid -> why input to it is refused
         self.granted = {"accessibility": True, "screen_recording": True}
         self._cursor = (0.0, 0.0)
         self._trace = os.environ.get("CUA_FAKE_TRACE")
@@ -137,6 +139,9 @@ class FakeBackend:
             self.windows.remove(w)
             self.windows.insert(0, w)
             self.front = w.pid
+
+    def input_blocked(self, r: AppWindow | None) -> str | None:
+        return self.blocked.get(r.pid) if r is not None else None
 
     def launch_app(self, name: str) -> None:
         self._record("launch_app", name)

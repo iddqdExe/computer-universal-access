@@ -41,6 +41,8 @@ class WindowInfo:
     title: str
     bounds: Rect
     layer: int = 0  # 0: an ordinary app window; menus, the Dock and the menu bar sit above
+    owner: str | None = None  # id of the window this one is owned by (a dialog), if any
+    exe: str = ""  # executable name without extension ("notepad"); empty where unknown
 
 
 HELPER_MAX_WIDTH = 120.0  # points
@@ -76,6 +78,9 @@ class UIElement:
 
 class Backend(Protocol):
     platform: str
+    # A click on a window that is not active also activates it and reaches it (Windows); on
+    # macOS such a click only activates, so the window is raised first.
+    click_activates: bool
 
     def displays(self) -> list[Display]: ...
     def capture(self, display: Display) -> Image.Image: ...
@@ -110,6 +115,8 @@ class Backend(Protocol):
     # Only this window comes forward: it becomes its app's main window, then the app is
     # activated without its other windows.
     def focus_window(self, window_id: str) -> None: ...
+    # Why input to this receiver cannot be delivered (an elevated app), else None.
+    def input_blocked(self, r: AppWindow | None) -> str | None: ...
     def launch_app(self, name: str) -> None: ...
     def clipboard_get(self) -> str: ...
     def clipboard_set(self, text: str) -> None: ...

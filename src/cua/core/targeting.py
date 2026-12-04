@@ -1,8 +1,8 @@
 """Where input goes: the receiver of an action, the target check, and raising a window first.
 
 A click on a window that is not active only activates it on macOS, so a press there first
-brings the window to the front. Nothing here talks to the OS directly: all of it goes
-through the backend.
+brings the window to the front (not where a click activates and reaches it). Nothing here
+talks to the OS directly: all of it goes through the backend.
 """
 
 from __future__ import annotations
@@ -61,6 +61,8 @@ def _part_of(w: WindowInfo, tw: WindowInfo) -> bool:
     them) or another window of the app."""
     if w.id == tw.id:
         return True
+    if w.owner is not None and w.owner == tw.id:
+        return True
     if w.pid != tw.pid:
         return False
     if w.layer != 0:
@@ -78,8 +80,10 @@ def check_target(backend: Backend, target: str, r: AppWindow | None) -> None:
         w = r.window if r is not None else None
         if w is not None and _part_of(w, tw):
             return
-    elif r is not None and r.app.casefold() == target.casefold():
-        return
+    elif r is not None:
+        name = target.casefold()
+        if r.app.casefold() == name or (r.window is not None and r.window.exe.casefold() == name):
+            return
     raise WrongTarget(f'it would go to {describe(r)}, not to the target "{target}"')
 
 
@@ -117,6 +121,8 @@ def bring_forward(
     Never fails the press: if raising fails or takes too long, the note says so. A cmd-click
     presses a window without activating it, so it raises nothing.
     """
+    if backend.click_activates:
+        return ""
     w = r.window if r is not None else None
     if (w is None or w.layer != 0 or is_helper(w) or "cmd" in modifiers
             or _active(backend, w.id)):

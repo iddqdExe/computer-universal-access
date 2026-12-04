@@ -24,3 +24,9 @@ def test_the_mac_backend_has_every_backend_method():
 def test_a_misspelt_method_is_an_attribute_error_not_unsupported():
     with pytest.raises(AttributeError):
         MacBackend().list_window  # noqa: B018
+
+
+def test_the_mac_backend_blocks_nothing_and_activates_on_no_click():
+    backend = MacBackend()
+    assert backend.click_activates is False
+    assert backend.input_blocked(None) is None

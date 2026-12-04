@@ -416,7 +416,13 @@ def build_server(
         return f" ({note})" if note else ""
 
     def guard(target: InputTarget, r: AppWindow | None) -> None:
-        """Refuse input that would not reach the target; release whatever is held."""
+        """Refuse input that cannot be delivered or would not reach the target; release
+        whatever is held."""
+        reason = backend.input_blocked(r)
+        if reason is not None:
+            held.release_all()
+            raise ToolError(f"Not done: {reason}. Nothing was sent; held keys and buttons were "
+                            "released.")
         if target is None:
             return
         try:
@@ -509,7 +515,8 @@ def build_server(
         i = next((i for i, w in enumerate(windows) if w.id == window), None)
         if i is None:
             name = window.casefold()
-            i = next((i for i, w in enumerate(windows) if w.app.casefold() == name), None)
+            i = next((i for i, w in enumerate(windows)
+                      if name in (w.app.casefold(), w.exe.casefold())), None)
         if i is None:
             raise ToolError(f'No window "{window}"; call list_windows for ids and app names.')
         w = windows[i]
@@ -620,6 +627,7 @@ def build_server(
         gx, gy, target, on = rt.point(x, y, display)
         with control.acting(on):
             r = pointer_receiver(backend, gx, gy)
+            guard(None, r)
             act.move(gx, gy, duration_ms)
         return rt.done(f"Moved{arrow(r)}.", target, screenshot, on)
 
@@ -693,6 +701,7 @@ def build_server(
         _, _, on = rt.cursor_point()
         with control.acting(on):
             r = front_receiver(backend)
+            guard(None, r)
             backend.mouse_move_relative(dx, dy)
         return f"Moved{arrow(r)}."
 
@@ -749,6 +758,7 @@ def build_server(
         """Hold keys down until key_up (auto-released after 30 s without tool calls)."""
         with control.acting(None):
             r = front_receiver(backend)
+            guard(None, r)
             act.key_down(parse_combo(combo))
         return f"Holding {combo}{arrow(r)}."
 
@@ -779,6 +789,7 @@ def build_server(
                 raise ToolError(f"{kind} is not available on this OS.")
             with control.acting(None):
                 r = front_receiver(backend)
+                guard(None, r)
                 act.press_combo(parse_combo(combo))
             return rt.done(f"{kind} done{arrow(r)}.", None, screenshot)
         if kind in ("pinch", "rotate") and amount is None:
@@ -793,6 +804,7 @@ def build_server(
             gx, gy, target, on = rt.point(x, y, display)
         with control.acting(on):
             r = pointer_receiver(backend, gx, gy)
+            guard(None, r)
             act.gesture(kind, gx, gy, 1.0 if amount is None else amount, duration_ms, fingers,
                         direction)
         return rt.done(f"{kind} done{arrow(r)}.", target, screenshot, on)
@@ -820,12 +832,20 @@ def build_server(
 
         def aim(s: Any, n: int, p: tuple[float, float] | None) -> None:
             """Check the step against the target, raise its window, note who gets it."""
-            if s.action not in POINTER_STEPS and s.action not in KEY_STEPS:
-                return  # moves, releases, waits: a drop on another app is fine
+            if s.action not in {*POINTER_STEPS, *KEY_STEPS, "move"}:
+                return  # releases, waits: a drop on another app is fine
             if s.action in KEY_STEPS:
                 r = front_receiver(backend)
             else:
                 r = pointer_receiver(backend, *(p if p is not None else backend.cursor()))
+            reason = backend.input_blocked(r)
+            if reason is not None:
+                ran = ("No step ran" if n == 1 else "Step 1 ran" if n == 2
+                       else f"Steps 1–{n - 1} ran")
+                raise ToolError(f"Step {n} ({s.action}) was not run: {reason}. {ran}; held "
+                                "keys and buttons were released.")
+            if s.action == "move":
+                return  # a move may go anywhere
             if target is not None:
                 try:
                     check_target(backend, str(target), r)

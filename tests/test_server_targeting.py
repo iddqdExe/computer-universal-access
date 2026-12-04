@@ -399,3 +399,42 @@ async def test_a_tiny_window_over_the_document_does_not_slow_or_block_input(
         key = await c.call_tool("key", {"combo": "shift", "target": "61", "screenshot": False})
     assert text(click) == 'Clicked → TextEdit "Untitled".'
     assert text(key) == 'Pressed shift → TextEdit "Untitled".'
+
+
+async def test_key_refused_when_input_blocked(server, fake):
+    fake.windows, fake.front = [DOCS], 9
+    fake.blocked = {9: "it runs as administrator"}
+    async with Client(server) as c:
+        r = await c.call_tool("key", {"combo": "a", "screenshot": False})
+    assert r.is_error
+    assert "Not done: it runs as administrator." in text(r)
+    assert calls(fake, "key") == []
+
+
+async def test_click_refused_when_window_under_point_is_blocked(server, runtime, fake):
+    fake.windows, fake.front = [NOTES, DOCS], 42
+    fake.blocked = {9: "it runs as administrator"}
+    async with Client(server) as c:
+        r = await c.call_tool("click", {**await px(c, runtime, *IN_DOCS), "screenshot": False})
+    assert r.is_error
+    assert "Not done: it runs as administrator." in text(r)
+    assert calls(fake, "mouse_button") == []
+
+
+async def test_a_blocked_sequence_step_is_refused_before_it_is_sent(server, fake):
+    fake.windows, fake.front = [DOCS], 9
+    fake.blocked = {9: "it runs as administrator"}
+    async with Client(server) as c:
+        r = await c.call_tool("run_sequence", {"steps": [{"action": "key", "combo": "a"}],
+                                               "screenshot": False})
+    assert r.is_error
+    assert "it runs as administrator" in text(r)
+    assert calls(fake, "key") == []
+
+
+async def test_screenshot_window_by_exe(server, fake):
+    fake.windows = [WindowInfo("10", "Блокнот", 7, "Doc", Rect(100, 100, 600, 400),
+                               exe="notepad")]
+    async with Client(server) as c:
+        r = await c.call_tool("screenshot", {"window": "notepad"})
+    assert not r.is_error

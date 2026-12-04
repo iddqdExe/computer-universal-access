@@ -239,3 +239,32 @@ def test_a_window_target_takes_the_tiny_windows_of_its_app_over_it(fake):
     fake.windows = [BUBBLE, BUBBLE_FRAME, DOC]
     check_target(fake, "33575", AppWindow(38172, "TextEdit", BUBBLE))
     check_target(fake, "33575", AppWindow(38172, "TextEdit", BUBBLE_FRAME))
+
+
+def test_part_of_counts_an_owned_dialog(fake):
+    tw = WindowInfo("10", "Notepad", 7, "Doc", Rect(100, 100, 600, 400))
+    dialog = WindowInfo("11", "Notepad", 8, "Save", Rect(900, 700, 300, 200), owner="10")
+    fake.windows = [dialog, tw]
+    check_target(fake, "10", AppWindow(dialog.pid, dialog.app, dialog))
+
+
+def test_a_window_of_another_owner_is_not_part_of_the_target(fake):
+    tw = WindowInfo("10", "Notepad", 7, "Doc", Rect(100, 100, 600, 400))
+    other = WindowInfo("11", "Notepad", 8, "Save", Rect(900, 700, 300, 200), owner="99")
+    fake.windows = [other, tw]
+    with pytest.raises(WrongTarget):
+        check_target(fake, "10", AppWindow(other.pid, other.app, other))
+
+
+def test_target_matches_exe(fake):
+    w = WindowInfo("10", "Блокнот", 7, "Doc", Rect(100, 100, 600, 400), exe="notepad")
+    fake.windows = [w]
+    check_target(fake, "Notepad", AppWindow(7, "Блокнот", w))
+
+
+def test_bring_forward_skips_when_click_activates(fake, control):
+    fake.windows, fake.front = [NOTES, DOCS], 42
+    fake.click_activates = True
+    r = pointer_receiver(fake, 150, 150)
+    assert bring_forward(fake, control, r, ()) == ""
+    assert focused(fake) == []

@@ -21,6 +21,7 @@ from .power import SleepBlocker
 
 class MacBackend:
     platform = "darwin"
+    click_activates = False
 
     def __init__(self) -> None:
         self._input = Input()
@@ -76,6 +77,9 @@ class MacBackend:
 
     def focus_window(self, window_id: str) -> None:
         _windows.focus_window(window_id)
+
+    def input_blocked(self, r: AppWindow | None) -> str | None:
+        return None
 
     def launch_app(self, name: str) -> None:
         _windows.launch_app(name)
