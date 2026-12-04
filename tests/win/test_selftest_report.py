@@ -1,6 +1,7 @@
 """cua.win.selftest: the report, how checks are run and recorded, and the command where it must
 not run (runs anywhere; no check drives anything here)."""
 
+import io
 import json
 import re
 import sys
@@ -12,6 +13,7 @@ import pytest
 from PIL import Image, ImageDraw
 
 import cua.cli as cli
+from cua.config import load_settings
 from cua.core.geometry import Display, Rect
 from cua.win import selftest
 
@@ -404,3 +406,46 @@ def test_the_mouse_check_counts_the_moves_setcursorpos_corrected(tmp_path, monke
     ctx = mouse_context(tmp_path, monkeypatch, corrected_at=set())
     assert selftest.check_mouse(ctx) == (
         "6 points on 2 display(s), each exact; SetCursorPos corrected 0 of them")
+
+
+def test_the_start_prompt_announces_the_hotkey_step(monkeypatch, tmp_path, capsys):
+    monkeypatch.delenv("CUA_HOTKEY", raising=False)
+    start_selftest(monkeypatch, released=[])
+    monkeypatch.setattr(sys, "stdin", io.StringIO("\n"))
+    selftest._run_all(tmp_path, yes=False, full_screens=False)
+    lines = capsys.readouterr().err.splitlines()
+    assert lines[:2] == [selftest.PROMPT, "В конце попросим нажать Ctrl+Alt+Esc — это проверка "
+                                          "остановки; просьба появится в этом окне"]
+
+
+def test_the_hotkey_request_comes_with_the_test_window_out_of_the_way(monkeypatch, tmp_path,
+                                                                      fake_dll):
+    """The console asks; the test window, on top of it until now, is minimized first (no
+    input is sent for that)."""
+    monkeypatch.delenv("CUA_HOTKEY", raising=False)
+    calls = []
+    fake_dll("user32", ShowWindowAsync=lambda hwnd, show: calls.append(("show", hwnd, show)) or 1)
+    ui = SimpleNamespace(settings=load_settings({}), hotkey_ok=True)
+    ctx = selftest.Context(backend=None, target=SimpleNamespace(hwnd=HWND), out=tmp_path,
+                           full_screens=False, ui=ui, yes=False)
+
+    def say(line):  # the tester reads the request and presses the hotkey
+        calls.append(("say", line))
+        if line.startswith("Нажмите"):
+            ctx.control.stop("hotkey")
+
+    monkeypatch.setattr(selftest, "_say", say)
+    assert selftest.check_hotkey(ctx) == "Ctrl+Alt+Esc stopped control"
+    assert calls == [("show", HWND, 6),  # SW_MINIMIZE
+                     ("say", "Нажмите Ctrl+Alt+Esc, чтобы проверить остановку (жду 15 с)")]
+    assert ctx.control.state == "idle"
+
+
+def test_no_failure_picture_of_a_check_that_moves_the_test_window_away(tmp_path, monkeypatch):
+    monkeypatch.setattr(selftest, "_save_window", never)
+    results = selftest.run_checks([selftest.Check("hotkey", failing, picture=False)],
+                                  context(tmp_path))
+    assert results[0]["detail"] == "no press"
+    hotkey = next(c for c in selftest.CHECKS if c.name == "hotkey")
+    assert hotkey.picture is False
+    assert [c.name for c in selftest.CHECKS if not c.picture] == ["hotkey"]

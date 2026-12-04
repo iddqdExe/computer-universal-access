@@ -56,6 +56,8 @@ PROMPT = "Не трогайте мышь и клавиатуру около ми
 NOT_WINDOWS = "Самопроверка cua-mcp selftest работает только на Windows; ничего не сделано."
 IN_USE = ("Компьютером сейчас управляет Claude Code (сервер computer). Закройте Claude Code или "
           "отключите в нём computer и запустите самопроверку снова; ничего не сделано.")
+HOTKEY_NOTICE = ("В конце попросим нажать {label} — это проверка остановки; просьба появится в "
+                 "этом окне")
 HOTKEY_REQUEST = "Нажмите {label}, чтобы проверить остановку (жду {seconds} с)"
 SUMMARY = "{passed} из {ran} проверок прошли; пришлите папку {out}"
 SKIPPED_LINE = "Пропущены: {names}"
@@ -74,7 +76,7 @@ TREE_LIMIT = 300
 TEXT_ROLES = ("Edit", "Document")  # the one-line EDIT, and the memo on some Windows versions
 POWERCFG_TIMEOUT_S = 15
 
-_WM_CLOSE, _GA_ROOT = 0x0010, 2
+_WM_CLOSE, _GA_ROOT, _SW_MINIMIZE = 0x0010, 2, 6
 # CF_TEXT, CF_OEMTEXT, CF_UNICODETEXT, CF_LOCALE: text, and the formats Windows makes of it
 _TEXT_FORMATS = frozenset({1, 7, 13, 16})
 COVERED = "picture not saved: the test window was covered"
@@ -112,6 +114,7 @@ class Context:
 class Check:
     name: str
     run: Callable[[Context], str]  # the detail; an exception is a failure
+    picture: bool = True  # a failure saves the test window; not after it was moved away
 
 
 # --- running the checks and the report --------------------------------------------------------
@@ -164,7 +167,7 @@ def run_checks(checks: list[Check], ctx: Context) -> list[dict[str, Any]]:
             ok, detail = None, f"skipped: {exc}"
         except Exception as exc:
             ok, detail = False, describe(exc)
-            note = _save_window(ctx, f"{check.name}-failed.png")
+            note = _save_window(ctx, f"{check.name}-failed.png") if check.picture else None
             if note:
                 detail = f"{detail}; {note}"
         ms = round((time.perf_counter() - started) * 1000)
@@ -295,6 +298,7 @@ def _recorded() -> Iterator[io.StringIO]:
 def _run_all(out: Path, yes: bool, full_screens: bool) -> tuple[dict[str, Any], list[dict]]:
     if not yes:
         _say(PROMPT)
+        _say(HOTKEY_NOTICE.format(label=_hotkey_text(load_settings().hotkey)))
         sys.stdin.readline()
     out.mkdir(parents=True, exist_ok=True)
     backend = WinBackend()  # first: it makes the process Per-Monitor V2 aware
@@ -899,16 +903,25 @@ def check_launch(ctx: Context) -> str:
     return f"Notepad opened in {ms} ms in front and closed without a question"
 
 
+def _hotkey_text(hotkey: str) -> str:
+    """The stop hotkey as Windows writes it (Ctrl+Alt+Esc); as given if it is no combo."""
+    try:
+        return hotkey_label(parse_combo(hotkey), "win32")
+    except ValueError:
+        return hotkey
+
+
 def check_hotkey(ctx: Context) -> str:
-    """Only with a person there (no --yes): they press the stop hotkey, which stops control."""
+    """Only with a person there (no --yes): they press the stop hotkey, which stops control.
+    The request is printed to the console, so the test window, on top of it until now, is
+    minimized first (Windows activates the window below it; no input is sent for that)."""
     if ctx.yes:
         raise Skipped("--yes: nobody was asked to press the stop hotkey")
     ui = _ui(ctx)
-    try:
-        label = hotkey_label(parse_combo(ui.settings.hotkey), "win32")
-    except ValueError:
-        label = ui.settings.hotkey
+    label = _hotkey_text(ui.settings.hotkey)
     _expect(ui.hotkey_ok, f"the stop hotkey {label} is not registered; another app may use it")
+    with contextlib.suppress(Exception):  # the hotkey works whatever is in front
+        api.user32.ShowWindowAsync(ctx.target.hwnd, _SW_MINIMIZE)
     _say(HOTKEY_REQUEST.format(label=label, seconds=HOTKEY_WAIT_S))
     stopped = _wait(lambda: ctx.control.state == "stopped", HOTKEY_WAIT_S)
     ctx.control.resume()
@@ -931,5 +944,5 @@ CHECKS = [
     Check("clipboard", check_clipboard),
     Check("keep_awake", check_keep_awake),
     Check("launch", check_launch),
-    Check("hotkey", check_hotkey),
+    Check("hotkey", check_hotkey, picture=False),  # the test window is minimized by then
 ]
