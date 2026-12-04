@@ -22,9 +22,8 @@ def hotkey_label(combo: Combo, platform: str) -> str:
     key = combo.key or ""
     if platform == "win32":
         mods = [_WIN_MODIFIERS[m] for m in ("ctrl", "alt", "shift", "cmd") if m in combo.modifiers]
-        name = key.upper() if len(key) == 1 else key.capitalize() if key else ""
-        if len(key) > 1 and key[0] == "f" and key[1:].isdigit():
-            name = key.upper()
+        is_fkey = len(key) > 1 and key[0] == "f" and key[1:].isdigit()
+        name = key.upper() if len(key) == 1 or is_fkey else key.capitalize()
         return "+".join([*mods, name] if name else mods)
     mods_s = "".join(_MODIFIER_SYMBOLS[m] for m in ("fn", "ctrl", "alt", "shift", "cmd")
                      if m in combo.modifiers)

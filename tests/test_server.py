@@ -914,3 +914,9 @@ def test_mac_instructions_unchanged():
         "f8ab8623aae67b0a4d8c290bc5921199db99630b5b4986240670129333ddcd9d"
     )
     assert "camera notch" in INSTRUCTIONS and "(not with cmd)" in INSTRUCTIONS
+
+
+async def test_gesture_description_covers_windows(server):
+    async with Client(server) as c:
+        tool = next(t for t in (await c.list_tools()).tools if t.name == "gesture")
+    assert "Windows" in tool.description and "pinch" in tool.description

@@ -823,7 +823,9 @@ def build_server(
     ) -> Any:
         """Trackpad gesture at a point (or the cursor). pinch amount: scale change (0.5 = zoom
         in 50%, negative = out); rotate amount: degrees; swipe needs direction. The rest are
-        system gestures done with hotkeys."""
+        system gestures done with hotkeys. On Windows only pinch (as ctrl+wheel zoom) and the
+        system gestures exist (mission_control = Task View, show_desktop, next_space and
+        previous_space = virtual desktops); rotate, swipe and smart_zoom are Mac-only."""
         if kind not in ("pinch", "rotate", "smart_zoom", "swipe"):
             combo = backend.system_gesture_combo(kind)
             if combo is None:
