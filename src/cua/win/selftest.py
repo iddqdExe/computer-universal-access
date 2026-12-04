@@ -298,7 +298,9 @@ def _run_all(out: Path, yes: bool, full_screens: bool) -> tuple[dict[str, Any], 
         sys.stdin.readline()
     out.mkdir(parents=True, exist_ok=True)
     backend = WinBackend()  # first: it makes the process Per-Monitor V2 aware
+    released = _recover_held(backend)
     system = system_info(backend)
+    system["released_held"] = released
     control = Control(HeldRegistry())
     ui = WinUI(control, load_settings(), backend)
     control.on_change = ui.on_state
@@ -317,6 +319,20 @@ def _run_all(out: Path, yes: bool, full_screens: bool) -> tuple[dict[str, Any], 
         return system, run_checks(CHECKS, ctx)
     finally:
         _put_back(backend, control, ui, target, cursor)
+
+
+def _recover_held(backend: WinBackend) -> list[str]:
+    """Release what a server that died left held, as a server does at its start: the selftest's
+    own input would write its record over that server's, and a key left down would skew the
+    checks. What was released, for the report."""
+    try:
+        released = backend.recover_held(Path(tempfile.gettempdir()))
+    except Exception as exc:
+        _say(f"could not release what a server that died left held: {describe(exc)}")
+        return []
+    if released:
+        _say(f"released {', '.join(released)} left held by a server that died")
+    return released
 
 
 def _put_back(backend: WinBackend, control: Control, ui: WinUI, target: TestWindowProcess | None,

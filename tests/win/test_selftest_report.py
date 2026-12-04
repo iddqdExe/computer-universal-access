@@ -4,6 +4,7 @@ not run (runs anywhere; no check drives anything here)."""
 import json
 import re
 import sys
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -305,3 +306,60 @@ def test_an_empty_clipboard_is_left_empty(tmp_path, fake_dll):
     assert selftest.check_clipboard(ctx).endswith("the clipboard was put back")
     assert ctx.backend.set == [selftest.CLIPBOARD_TEXT]
     assert calls[-3:] == ["open", "empty", "close"]
+
+
+class StartupBackend:
+    """WinBackend as _run_all starts it; records the order of what it is asked."""
+
+    released = ["shift"]
+
+    def __init__(self, order):
+        self.order = order
+        order.append("backend")
+
+    def recover_held(self, tempdir):
+        self.order.append(("recover", tempdir))
+        if isinstance(self.released, Exception):
+            raise self.released
+        return self.released
+
+    def cursor(self):
+        return (0.0, 0.0)
+
+
+def start_selftest(monkeypatch, released=("shift",)):
+    """_run_all up to the test window, which does not start; the order of what it did."""
+    order = []
+    monkeypatch.setattr(StartupBackend, "released", released)
+    monkeypatch.setattr(selftest, "WinBackend", lambda: StartupBackend(order))
+    monkeypatch.setattr(selftest, "system_info", lambda backend: order.append("system") or {})
+    monkeypatch.setattr(selftest, "WinUI", lambda control, settings, backend: SimpleNamespace(
+        on_state=None, start=lambda: order.append("ui")))
+
+    def no_window():
+        raise OSError("no window")
+
+    monkeypatch.setattr(selftest, "TestWindowProcess", SimpleNamespace(start=no_window))
+    monkeypatch.setattr(selftest, "_put_back", lambda *args: order.append("put back"))
+    return order
+
+
+def test_the_selftest_first_releases_what_a_server_that_died_left_held(monkeypatch, tmp_path,
+                                                                       capsys):
+    """Before the selftest's own input writes the record of held keys over the dead server's."""
+    order = start_selftest(monkeypatch, released=["shift", "left"])
+    system, results = selftest._run_all(tmp_path, yes=True, full_screens=False)
+    assert order == ["backend", ("recover", Path(tempfile.gettempdir())), "system", "ui",
+                     "put back"]
+    assert system == {"released_held": ["shift", "left"]}
+    assert results[0]["name"] == "test_window"
+    assert "released shift, left left held by a server that died" in capsys.readouterr().err
+
+
+def test_a_failed_release_of_what_a_dead_server_held_does_not_stop_the_selftest(
+        monkeypatch, tmp_path, capsys):
+    start_selftest(monkeypatch, released=OSError("the file is locked"))
+    system, _ = selftest._run_all(tmp_path, yes=True, full_screens=False)
+    assert system == {"released_held": []}
+    assert "could not release what a server that died left held: OSError: the file is locked" in (
+        capsys.readouterr().err)
