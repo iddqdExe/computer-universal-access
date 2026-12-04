@@ -1,5 +1,6 @@
 """Live apps: Notepad launched by its exe name and closed again, the test window brought back by
-its pid from under a second test window, the app in front, and the app these tests run in.
+its pid from under a second test window, the app in front, the app these tests run in, and the
+Start menu's list from PowerShell.
 
 The only input sent is the unassigned key focus_window may press while the second test window
 is the active window on top (require_front). Notepad gets no input: it is closed with WM_CLOSE,
@@ -12,7 +13,7 @@ import time
 
 import pytest
 
-from cua.win import api, procs
+from cua.win import api, apps, procs
 from cua.win.testwindow import TestWindowProcess
 
 from .helpers import require_front
@@ -83,3 +84,8 @@ def test_front_app_pid_is_target(backend, target):
 def test_host_app_pid_does_not_fail(backend):  # reads only: no input is sent
     host = backend.host_app_pid()
     assert host is None or host in procs.parent_pids(), host
+
+
+def test_start_apps_lists_the_start_menu():  # reads only: PowerShell runs without a window
+    listed = apps.start_apps()
+    assert listed and all(name and app_id for name, app_id in listed), listed[:5]
