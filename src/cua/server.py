@@ -83,7 +83,7 @@ STILL_SPAN_S = 0.3  # the screen must stay unchanged this long: a change may sta
 MAX_PNG_BYTES = 2_000_000  # larger detail="high" images go out as a fine JPEG instead
 STILL_GAP_S = 0.05  # pause between those captures, so fast captures do not spin a core
 
-INSTRUCTIONS = """\
+_MAC_INSTRUCTIONS = """\
 Controls this computer like a person: sees every display, moves the mouse, types, scrolls,
 performs trackpad gestures and reads accessibility trees.
 Coordinates: x/y are pixels of the screenshot you refer to. Take a screenshot of a display
@@ -109,6 +109,44 @@ While you act, an orange frame and a menu bar icon show the user you are in cont
 left out of screenshots on purpose.
 The user can stop you with a hotkey; then tools fail with "Stopped by the user": ask the user
 before calling resume. Never type passwords or secrets."""
+
+_WINDOWS_INSTRUCTIONS = """\
+Controls this computer like a person: sees every display, moves the mouse, types, scrolls,
+performs touchpad gestures and reads accessibility trees.
+Coordinates: x/y are pixels of the screenshot you refer to. Take a screenshot of a display
+first; actions default to your last screenshot. display="all" is an overview of every monitor
+in one image; its coordinates work too, but per-display screenshots are sharper.
+screenshot can also show one window (window: an id from list_windows or an app name) or a
+region [x, y, width, height] in pixels of a display (or "all") screenshot,
+never of a window or region image; detail="high" gives full sharpness for small text.
+After a window or region screenshot, actions without display take that image's pixels; for
+coordinates from a display screenshot, ui_tree, list_windows or cursor_position, pass display=N.
+Action tools return a fresh screenshot of the whole display unless screenshot=false, so the
+next actions take display pixels again.
+Action results name the app and window that got the input, e.g. → Explorer "Documents".
+A click on a window that is not active also activates it, so the click is not lost.
+click, drag, mouse_down, scroll, type_text, key and run_sequence take an optional target (an
+app name or a window id from list_windows): if the input would go elsewhere, nothing is sent
+and the error says what is in front.
+Menus: while a menu is open, hovering another menu title switches to it,
+and clicking the title of the open menu closes it.
+While you act, an orange frame shows the user you are in control and is left out of screenshots;
+the tray icon may be visible.
+The user can stop you with a hotkey; then tools fail with "Stopped by the user": ask the user
+before calling resume. Never type passwords or secrets.
+cmd is the Windows key (use ctrl+c to copy, alt+tab to switch apps); fn does not exist.
+gesture: pinch works as ctrl+wheel zoom; mission_control = Task View, show_desktop,
+next_space/previous_space = virtual desktops; rotate, swipe, smart_zoom are not available.
+Windows blocks input to apps that run as administrator, the lock screen and UAC prompts:
+such actions fail with "Not done"."""
+
+
+def instructions(platform: str) -> str:
+    """The server instructions for a backend platform; anything but Windows gets the Mac text."""
+    return _WINDOWS_INSTRUCTIONS if platform == "win32" else _MAC_INSTRUCTIONS
+
+
+INSTRUCTIONS = instructions("darwin")
 
 
 def _both_or_neither(x: float | None, y: float | None) -> None:
@@ -409,7 +447,7 @@ def build_server(
     if not observer and valid_session(settings.session_id):
         rt.handback = HandBack(backend, settings.session_id,
                                settings.handback_dir or default_dir())
-    server = MCPServer("computer", instructions=INSTRUCTIONS)
+    server = MCPServer("computer", instructions=instructions(backend.platform))
     act = rt.actions
 
     def noted(note: str) -> str:
@@ -640,7 +678,8 @@ def build_server(
         modifiers: list[str] | None = None, target: InputTarget = None,
         screenshot: bool = True,
     ) -> Any:
-        """Click at a point (or at the cursor). count=2 double-click; modifiers e.g. ["cmd"]."""
+        """Click at a point (or at the cursor). count=2 double-click; modifiers e.g. ["cmd"] on a
+        Mac, ["ctrl"] on Windows."""
         mods = parse_combo("+".join(modifiers)).modifiers if modifiers else ()
         _both_or_neither(x, y)
         if x is None or y is None:
@@ -746,7 +785,8 @@ def build_server(
         combo: str, repeat: Annotated[int, Field(ge=1, le=100)] = 1, hold_ms: Ms = 0,
         target: InputTarget = None, screenshot: bool = True,
     ) -> Any:
-        """Press a key combo like "cmd+shift+4", "ctrl+c", "enter", "f5"."""
+        """Press a key combo like "cmd+shift+4" on a Mac, "ctrl+shift+esc" on Windows, "ctrl+c",
+        "enter", "f5"."""
         _within_a_minute(repeat * hold_ms)
         with control.acting(rt.overlay_display()):
             r = front_receiver(backend)

@@ -44,13 +44,18 @@ from PyObjCTools import AppHelper
 
 from ..config import Settings
 from ..core.control import Control, State
-from ..core.keys import Combo, parse_combo
+from ..core.indicator import (  # noqa: F401  (SYMBOLS, STATUS_TEXT are re-exported)
+    MENU_CHECK,
+    MENU_RESUME,
+    MENU_STOP,
+    STATUS_TEXT,
+    SYMBOLS,
+    hotkey_label,
+    overlay_label,
+)
+from ..core.keys import parse_combo
 from .keymap import KEYCODES
 
-SYMBOLS: dict[str, str] = {"idle": "◌", "active": "●", "stopped": "■"}
-STATUS_TEXT: dict[str, str] = {
-    "idle": "Ожидание", "active": "Claude управляет", "stopped": "Остановлено",
-}
 HIDE_DELAY_S = 1.5
 BORDER_WIDTH = 4.0
 _ORANGE = (1.0, 0x8A / 255, 0.0)
@@ -62,16 +67,6 @@ _NS_MODIFIERS: dict[str, int] = {
     "shift": NSEventModifierFlagShift,
     "fn": NSEventModifierFlagFunction,
 }
-_MODIFIER_SYMBOLS = {"ctrl": "⌃", "alt": "⌥", "shift": "⇧", "cmd": "⌘", "fn": "fn "}
-_KEY_SYMBOLS = {"esc": "⎋", "enter": "↩", "tab": "⇥", "space": "␣", "backspace": "⌫"}
-
-
-def hotkey_label(combo: Combo) -> str:
-    """ctrl+alt+esc -> ⌃⌥⎋ (modifiers in the order macOS menus show them)."""
-    mods = "".join(_MODIFIER_SYMBOLS[m] for m in ("fn", "ctrl", "alt", "shift", "cmd")
-                   if m in combo.modifiers)
-    key = combo.key or ""
-    return mods + _KEY_SYMBOLS.get(key, key.upper())
 
 
 def _orange(alpha: float = 1.0):
@@ -137,7 +132,7 @@ class MacUI:
         self.settings = settings
         self.backend = backend
         self._combo = parse_combo(settings.hotkey)
-        self._label = hotkey_label(self._combo)
+        self._label = hotkey_label(self._combo, "darwin")
         self._overlays: dict[str, Any] = {}  # Display.id -> overlay window
         self._hide_generation = 0
         self._monitors: list[Any] = []
@@ -176,9 +171,9 @@ class MacUI:
         self._state_item.setEnabled_(False)
         menu.addItem_(NSMenuItem.separatorItem())
         for title, action in (
-            (f"Остановить ({self._label})", "menuStop:"),
-            ("Продолжить", "menuResume:"),
-            ("Проверить права…", "menuCheck:"),
+            (f"{MENU_STOP} ({self._label})", "menuStop:"),
+            (MENU_RESUME, "menuResume:"),
+            (MENU_CHECK, "menuCheck:"),
         ):
             item = menu.addItemWithTitle_action_keyEquivalent_(title, action, "")
             item.setTarget_(self._target)
@@ -256,7 +251,7 @@ class MacUI:
         top_inset = (frame.origin.y + frame.size.height) - (visible.origin.y + visible.size.height)
         view = _OverlayView.alloc().initWithFrame_label_top_(
             NSMakeRect(0, 0, frame.size.width, frame.size.height),
-            f"● Claude управляет · {self._label} — остановить",
+            overlay_label(self._label),
             top_inset,
         )
         window.setContentView_(view)

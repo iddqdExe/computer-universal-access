@@ -1,4 +1,5 @@
 import dataclasses
+import hashlib
 import io
 import json
 import threading
@@ -14,7 +15,7 @@ from cua.config import Settings
 from cua.core.backend import BackendError, UIElement, Unsupported, WindowInfo
 from cua.core.geometry import Rect, fit_size
 from cua.fake import FakeBackend
-from cua.server import INSTRUCTIONS, build_server
+from cua.server import INSTRUCTIONS, build_server, instructions
 from tests.core.conftest import EXT_LEFT, EXT_RIGHT, MAIN
 
 pytestmark = pytest.mark.anyio
@@ -895,3 +896,21 @@ async def test_a_view_only_server_never_marks(fake, tmp_path):
     async with Client(server) as c:
         r = await c.call_tool("click", {"x": 10, "y": 10, "screenshot": False})
     assert r.is_error and not (tmp_path / "hb").exists()
+
+
+def test_windows_instructions():
+    text = " ".join(instructions("win32").split())
+    for part in ("cmd is the Windows key", "ctrl+c", "tray", "administrator"):
+        assert part in text
+    for part in ("notch", "menu bar icon", "not with cmd"):
+        assert part not in text
+
+
+def test_mac_instructions_unchanged():
+    assert instructions("darwin") == INSTRUCTIONS
+    assert instructions("fake") == INSTRUCTIONS
+    # snapshot of the text as it was before it became platform-specific
+    assert hashlib.sha256(INSTRUCTIONS.encode()).hexdigest() == (
+        "f8ab8623aae67b0a4d8c290bc5921199db99630b5b4986240670129333ddcd9d"
+    )
+    assert "camera notch" in INSTRUCTIONS and "(not with cmd)" in INSTRUCTIONS
