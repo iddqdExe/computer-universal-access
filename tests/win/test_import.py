@@ -1,0 +1,53 @@
+"""cua.win imports everywhere; its DLLs load only on Windows. Runs on the Mac and on Windows."""
+
+import ctypes
+import importlib
+import sys
+
+import pytest
+
+from cua.core.backend import BackendError
+
+MODULES = ["cua.win", "cua.win.api", "cua.win.dpi", "cua.win.testwindow"]
+DLLS = ["user32", "gdi32", "kernel32", "shell32", "dwmapi", "shcore", "advapi32"]
+
+
+def test_every_win_module_imports_here():
+    for name in MODULES:
+        importlib.import_module(name)
+    from cua.win import api
+
+    if sys.platform != "win32":
+        for dll in DLLS:
+            with pytest.raises(BackendError, match="only available on Windows"):
+                getattr(api, dll)
+    else:
+        assert all(getattr(api, dll) is getattr(api, dll) for dll in DLLS)  # loaded once
+
+
+def test_an_unknown_api_name_is_an_attribute_error():
+    from cua.win import api
+
+    with pytest.raises(AttributeError):
+        _ = api.no_such_dll
+
+
+def test_check_passes_a_result_through_and_names_a_failed_call(monkeypatch):
+    from cua.win import api
+
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: 0, raising=False)
+    with pytest.raises(BackendError, match=r"^SetForegroundWindow failed$"):  # no error set
+        api.check(0, "SetForegroundWindow")
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: 5, raising=False)
+    monkeypatch.setattr(ctypes, "FormatError", lambda code: "Access is denied. ", raising=False)
+    assert api.check(42, "GetWindowRect") == 42
+    with pytest.raises(BackendError, match=r"^SetForegroundWindow failed: Access is denied\. "
+                                           r"\(error 5\)$"):
+        api.check(0, "SetForegroundWindow")
+
+
+def test_win_backend_is_a_click_activating_win32_backend():
+    from cua.win import WinBackend
+
+    assert WinBackend.platform == "win32"
+    assert WinBackend.click_activates is True

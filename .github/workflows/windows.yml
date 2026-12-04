@@ -14,3 +14,13 @@ jobs:
       - run: uv sync
       - run: uv run --with pytest-github-actions-annotate-failures pytest
       - run: uv run ruff check src tests
+
+  live:
+    needs: unit
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: uv sync
+      - run: uv run --with pytest-github-actions-annotate-failures pytest -m live tests/win/live -v

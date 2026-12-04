@@ -28,6 +28,13 @@ def make_backend() -> Any:
             log(f"macOS backend is not available: {exc}")
             sys.exit(1)
         return MacBackend()
+    if sys.platform == "win32":
+        try:
+            from .win import WinBackend
+        except ImportError as exc:
+            log(f"Windows backend is not available: {exc}")
+            sys.exit(1)
+        return WinBackend()
     log(f"platform {sys.platform} is not supported yet")
     sys.exit(1)
 

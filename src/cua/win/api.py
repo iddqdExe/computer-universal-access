@@ -1,0 +1,198 @@
+"""Win32 over ctypes: the DLLs, the structures and the function prototypes.
+
+This is the only module that loads a DLL. Each DLL loads on first use (`api.user32`), with
+its prototypes applied, so every cua.win module imports on any OS and its pure logic is unit
+tested on a Mac; using a DLL off Windows raises BackendError.
+
+Types are fixed-width: on macOS ctypes.wintypes.DWORD is 8 bytes and c_long is 64-bit, while
+on Windows both are 4. WCHAR is c_wchar, which is 2 bytes only on Windows.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import sys
+from ctypes import POINTER, Structure, Union
+from typing import Any, TypeVar
+
+from ..core.backend import BackendError
+
+BOOL = ctypes.c_int32
+INT = ctypes.c_int32
+UINT = ctypes.c_uint32
+BYTE = ctypes.c_uint8
+WORD = ctypes.c_uint16
+DWORD = ctypes.c_uint32
+LONG = ctypes.c_int32
+ULONG_PTR = ctypes.c_size_t
+LONG_PTR = ctypes.c_ssize_t
+WPARAM = ULONG_PTR
+LPARAM = LONG_PTR
+LRESULT = LONG_PTR
+ATOM = WORD
+COLORREF = DWORD
+WCHAR = ctypes.c_wchar
+LPCWSTR = ctypes.c_wchar_p  # also takes a ctypes.create_unicode_buffer to be written to
+LPVOID = ctypes.c_void_p
+HANDLE = ctypes.c_void_p
+HWND = HINSTANCE = HMODULE = HMENU = HICON = HCURSOR = HBRUSH = HDC = HGDIOBJ = HANDLE
+
+# stdcall callbacks; the same as CFUNCTYPE on x64 and ARM64, which lets this module import
+# where WINFUNCTYPE does not exist
+WINFUNCTYPE = getattr(ctypes, "WINFUNCTYPE", ctypes.CFUNCTYPE)
+WNDPROC = WINFUNCTYPE(LRESULT, HWND, UINT, WPARAM, LPARAM)
+
+
+class POINT(Structure):
+    _fields_ = [("x", LONG), ("y", LONG)]
+
+
+class RECT(Structure):
+    _fields_ = [("left", LONG), ("top", LONG), ("right", LONG), ("bottom", LONG)]
+
+
+class MOUSEINPUT(Structure):
+    _fields_ = [("dx", LONG), ("dy", LONG), ("mouseData", DWORD), ("dwFlags", DWORD),
+                ("time", DWORD), ("dwExtraInfo", ULONG_PTR)]
+
+
+class KEYBDINPUT(Structure):
+    _fields_ = [("wVk", WORD), ("wScan", WORD), ("dwFlags", DWORD), ("time", DWORD),
+                ("dwExtraInfo", ULONG_PTR)]
+
+
+class HARDWAREINPUT(Structure):
+    _fields_ = [("uMsg", DWORD), ("wParamL", WORD), ("wParamH", WORD)]
+
+
+class _INPUTUNION(Union):
+    _fields_ = [("mi", MOUSEINPUT), ("ki", KEYBDINPUT), ("hi", HARDWAREINPUT)]
+
+
+class INPUT(Structure):
+    _anonymous_ = ("u",)
+    _fields_ = [("type", DWORD), ("u", _INPUTUNION)]
+
+
+class MONITORINFOEXW(Structure):
+    _fields_ = [("cbSize", DWORD), ("rcMonitor", RECT), ("rcWork", RECT), ("dwFlags", DWORD),
+                ("szDevice", WCHAR * 32)]
+
+
+class BITMAPINFOHEADER(Structure):
+    _fields_ = [("biSize", DWORD), ("biWidth", LONG), ("biHeight", LONG), ("biPlanes", WORD),
+                ("biBitCount", WORD), ("biCompression", DWORD), ("biSizeImage", DWORD),
+                ("biXPelsPerMeter", LONG), ("biYPelsPerMeter", LONG), ("biClrUsed", DWORD),
+                ("biClrImportant", DWORD)]
+
+
+class CURSORINFO(Structure):
+    _fields_ = [("cbSize", DWORD), ("flags", DWORD), ("hCursor", HCURSOR),
+                ("ptScreenPos", POINT)]
+
+
+class ICONINFO(Structure):
+    _fields_ = [("fIcon", BOOL), ("xHotspot", DWORD), ("yHotspot", DWORD),
+                ("hbmMask", HANDLE), ("hbmColor", HANDLE)]
+
+
+class PROCESSENTRY32W(Structure):
+    _fields_ = [("dwSize", DWORD), ("cntUsage", DWORD), ("th32ProcessID", DWORD),
+                ("th32DefaultHeapID", ULONG_PTR), ("th32ModuleID", DWORD),
+                ("cntThreads", DWORD), ("th32ParentProcessID", DWORD),
+                ("pcPriClassBase", LONG), ("dwFlags", DWORD), ("szExeFile", WCHAR * 260)]
+
+
+class MSG(Structure):
+    _fields_ = [("hwnd", HWND), ("message", UINT), ("wParam", WPARAM), ("lParam", LPARAM),
+                ("time", DWORD), ("pt", POINT), ("lPrivate", DWORD)]
+
+
+class WNDCLASSEXW(Structure):
+    _fields_ = [("cbSize", UINT), ("style", UINT), ("lpfnWndProc", WNDPROC),
+                ("cbClsExtra", INT), ("cbWndExtra", INT), ("hInstance", HINSTANCE),
+                ("hIcon", HICON), ("hCursor", HCURSOR), ("hbrBackground", HBRUSH),
+                ("lpszMenuName", LPCWSTR), ("lpszClassName", LPCWSTR), ("hIconSm", HICON)]
+
+
+# DLL -> function -> (restype, *argtypes). A DLL listed here loads on first use of api.<dll>.
+_PROTOTYPES: dict[str, dict[str, tuple[Any, ...]]] = {
+    "user32": {
+        "SetProcessDpiAwarenessContext": (BOOL, HANDLE),
+        "GetThreadDpiAwarenessContext": (HANDLE,),
+        "AreDpiAwarenessContextsEqual": (BOOL, HANDLE, HANDLE),
+        "RegisterClassExW": (ATOM, POINTER(WNDCLASSEXW)),
+        "UnregisterClassW": (BOOL, LPCWSTR, HINSTANCE),
+        "CreateWindowExW": (HWND, DWORD, LPCWSTR, LPCWSTR, DWORD, INT, INT, INT, INT, HWND,
+                            HMENU, HINSTANCE, LPVOID),
+        "DestroyWindow": (BOOL, HWND),
+        "DefWindowProcW": (LRESULT, HWND, UINT, WPARAM, LPARAM),
+        "GetMessageW": (BOOL, POINTER(MSG), HWND, UINT, UINT),
+        "TranslateMessage": (BOOL, POINTER(MSG)),
+        "DispatchMessageW": (LRESULT, POINTER(MSG)),
+        "PostMessageW": (BOOL, HWND, UINT, WPARAM, LPARAM),
+        "SendMessageW": (LRESULT, HWND, UINT, WPARAM, LPARAM),
+        "PostQuitMessage": (None, INT),
+        "ShowWindow": (BOOL, HWND, INT),
+        "UpdateWindow": (BOOL, HWND),
+        "SetForegroundWindow": (BOOL, HWND),
+        "GetForegroundWindow": (HWND,),
+        "IsWindow": (BOOL, HWND),
+        "IsWindowVisible": (BOOL, HWND),
+        "GetWindow": (HWND, HWND, UINT),
+        "FindWindowExW": (HWND, HWND, HWND, LPCWSTR, LPCWSTR),
+        "GetWindowThreadProcessId": (DWORD, HWND, POINTER(DWORD)),
+        "GetWindowRect": (BOOL, HWND, POINTER(RECT)),
+        "GetClientRect": (BOOL, HWND, POINTER(RECT)),
+        "ClientToScreen": (BOOL, HWND, POINTER(POINT)),
+        "SetWindowPos": (BOOL, HWND, HWND, INT, INT, INT, INT, UINT),
+        "SetWindowTextW": (BOOL, HWND, LPCWSTR),
+        "GetWindowTextW": (INT, HWND, LPCWSTR, INT),
+        "GetWindowTextLengthW": (INT, HWND),
+        "MessageBoxW": (INT, HWND, LPCWSTR, LPCWSTR, UINT),
+        "LoadCursorW": (HCURSOR, HINSTANCE, LPVOID),  # LPVOID: takes MAKEINTRESOURCE ids
+        "GetSystemMetrics": (INT, INT),
+        "GetDC": (HDC, HWND),
+        "ReleaseDC": (INT, HWND, HDC),
+    },
+    "gdi32": {
+        "CreateSolidBrush": (HBRUSH, COLORREF),
+        "GetStockObject": (HGDIOBJ, INT),
+        "DeleteObject": (BOOL, HGDIOBJ),
+        "GetPixel": (COLORREF, HDC, INT, INT),
+    },
+    "kernel32": {
+        "GetModuleHandleW": (HMODULE, LPCWSTR),
+    },
+    "shell32": {},
+    "dwmapi": {},
+    "shcore": {},
+    "advapi32": {},
+}
+
+
+def __getattr__(name: str) -> Any:
+    if name not in _PROTOTYPES:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    if sys.platform != "win32":
+        raise BackendError("The Windows API is only available on Windows.")
+    dll = ctypes.WinDLL(name, use_last_error=True)
+    for function, (restype, *argtypes) in _PROTOTYPES[name].items():
+        f = getattr(dll, function)
+        f.restype, f.argtypes = restype, argtypes
+    globals()[name] = dll  # later lookups find it without __getattr__
+    return dll
+
+
+T = TypeVar("T")
+
+
+def check(ok: T, what: str) -> T:
+    """Pass a call's result through; if it is falsy (the call failed), raise BackendError
+    naming the call and the Windows error it set."""
+    if ok:
+        return ok
+    code = ctypes.get_last_error()
+    if not code:
+        raise BackendError(f"{what} failed")
+    raise BackendError(f"{what} failed: {ctypes.FormatError(code).strip()} (error {code})")

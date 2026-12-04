@@ -1,5 +1,6 @@
 import io
 import json
+import sys
 
 import pytest
 
@@ -41,3 +42,25 @@ def test_hand_back_stays_silent_when_the_backend_cannot_be_built(
     cli.hand_back_main(hook("Stop"))  # no exception
     out = capsys.readouterr()
     assert out.out == "" and "hand-back" in out.err
+
+
+def test_make_backend_on_windows_builds_win_backend(monkeypatch):
+    import cua.win
+
+    class Stub:
+        pass
+
+    monkeypatch.delenv("CUA_BACKEND", raising=False)
+    monkeypatch.setattr(cli.sys, "platform", "win32")
+    monkeypatch.setattr(cua.win, "WinBackend", Stub)
+    assert isinstance(cli.make_backend(), Stub)
+
+
+def test_make_backend_on_windows_exits_when_the_backend_cannot_load(monkeypatch, capsys):
+    monkeypatch.delenv("CUA_BACKEND", raising=False)
+    monkeypatch.setattr(cli.sys, "platform", "win32")
+    monkeypatch.setitem(sys.modules, "cua.win", None)  # import raises ImportError
+    with pytest.raises(SystemExit) as exited:
+        cli.make_backend()
+    assert exited.value.code == 1
+    assert "Windows backend is not available" in capsys.readouterr().err
