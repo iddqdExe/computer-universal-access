@@ -103,3 +103,17 @@ def test_deadlines_include_nominal_step_durations():
     run_sequence(steps, perform=lambda s: None, control=Control(HeldRegistry()),
                  sleep_until=deadlines.append, clock=lambda: 0.0)
     assert deadlines == pytest.approx([0.15])
+
+
+def test_time_spent_preparing_a_step_moves_the_schedule():
+    """Raising a window before a click must not eat the waits after it."""
+    now = [0.0]
+    deadlines: list[float] = []
+
+    def prepare(step):
+        now[0] += 0.5
+
+    steps = parse_steps([{"action": "click", "x": 1, "y": 1}, {"action": "wait", "ms": 300}])
+    run_sequence(steps, perform=lambda s: None, control=Control(HeldRegistry()),
+                 sleep_until=deadlines.append, clock=lambda: now[0], prepare=prepare)
+    assert deadlines == [pytest.approx(0.5 + estimate_ms(steps[:1]) / 1000 + 0.3)]

@@ -49,10 +49,12 @@ from .core.targeting import (
     arrow,
     bring_forward,
     check_target,
+    covers,
     describe,
     front_receiver,
     pointer_receiver,
     summarize_sequence,
+    wait_active,
 )
 
 Target = int | Literal["all"]
@@ -97,8 +99,9 @@ next actions take display pixels again.
 Action results name the app and window that got the input, e.g. → Finder "Documents".
 A click on a window that is not active brings it to the front first (not with cmd), so the
 click is not lost.
-Input tools take an optional target (an app name or a window id from list_windows): if the
-input would go elsewhere, nothing is sent and the error says what is in front.
+click, drag, mouse_down, scroll, type_text, key and run_sequence take an optional target (an
+app name or a window id from list_windows): if the input would go elsewhere, nothing is sent
+and the error says what is in front.
 Menus: while a menu is open, hovering another menu title switches to it,
 and clicking the title of the open menu closes it.
 Nothing can be clicked under a camera notch in the menu bar (list_displays shows where).
@@ -656,7 +659,11 @@ def build_server(
         with control.acting(on):
             r = pointer_receiver(backend, gx1, gy1)
             guard(target, r)  # only the press: a drop on another app is fine
-            note = bring_forward(backend, control, r, ())
+            if covers(backend, r, gx2, gy2):
+                note = ("left it in the background: bringing it to the front would cover the "
+                        "drop point")
+            else:
+                note = bring_forward(backend, control, r, ())
             act.drag((gx1, gy1), (gx2, gy2), button, duration_ms)
         return rt.done(f"Dragged{arrow(r)}{noted(note)}.", space_key, screenshot, dropped)
 
@@ -838,7 +845,6 @@ def build_server(
             held.touch()
             i = index[id(s)]
             p = points.get(i)
-            aim(s, i + 1, p)
             match s.action:
                 case "key":
                     act.press_combo(parse_combo(s.combo), s.repeat, s.hold_ms)
@@ -867,8 +873,9 @@ def build_server(
             return None
 
         with control.acting(overlay):
-            shots = execute_sequence(parsed, perform, control, control.sleep_until,
-                                     time.perf_counter)
+            shots = execute_sequence(
+                parsed, perform, control, control.sleep_until, time.perf_counter,
+                prepare=lambda s: aim(s, index[id(s)] + 1, points.get(index[id(s)])))
         flat = [item for shot in shots for item in shot]
         summary = summarize_sequence(len(parsed), receivers, notes)
         result = rt.done(summary, None, screenshot)
@@ -895,7 +902,10 @@ def build_server(
         on = window_display(window_id)
         with control.acting(on):
             backend.focus_window(window_id)
-        return rt.done("Focused.", on, screenshot)
+            came = wait_active(backend, control, window_id)
+        message = ("Focused." if came
+                   else f"Window {window_id} did not come to the front within 1 s.")
+        return rt.done(message, on, screenshot)
 
     @tool(action=True)
     def launch_app(name: str, screenshot: bool = True) -> Any:

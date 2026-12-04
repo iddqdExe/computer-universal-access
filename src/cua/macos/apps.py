@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 
+import ApplicationServices
 from AppKit import (
     NSApplicationActivationPolicyRegular,
     NSRunningApplication,
@@ -13,10 +14,7 @@ from AppKit import (
 from ApplicationServices import (
     AXUIElementCreateApplication,
     AXUIElementSetAttributeValue,
-    GetProcessForPID,
-    SetFrontProcessWithOptions,
     kAXFrontmostAttribute,
-    kSetFrontProcessFrontWindowOnly,
 )
 
 from ..core.backend import BackendError
@@ -37,13 +35,24 @@ def app_name(pid: int) -> str:
     return str(name) if name else f"The app with pid {pid}"
 
 
+def _front_window_only(pid: int) -> bool:
+    """The old Carbon call that brings an app forward with its front window only. It is
+    deprecated, so it is looked up when needed: False if it is gone or fails."""
+    get_psn = getattr(ApplicationServices, "GetProcessForPID", None)
+    set_front = getattr(ApplicationServices, "SetFrontProcessWithOptions", None)
+    option = getattr(ApplicationServices, "kSetFrontProcessFrontWindowOnly", None)
+    if get_psn is None or set_front is None or option is None:
+        return False
+    err, psn = get_psn(pid, None)
+    return err == 0 and set_front(psn, option) == 0
+
+
 def activate_app(pid: int) -> None:
     """The app comes to the front with its front window only; its other windows stay put."""
     app = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
     if app is None:
         raise BackendError(f"No running app with pid {pid}.")
-    err, psn = GetProcessForPID(pid, None)
-    if err == 0 and SetFrontProcessWithOptions(psn, kSetFrontProcessFrontWindowOnly) == 0:
+    if _front_window_only(pid):
         return
     app.activateWithOptions_(0)  # main and key windows only
     AXUIElementSetAttributeValue(AXUIElementCreateApplication(pid), kAXFrontmostAttribute, True)

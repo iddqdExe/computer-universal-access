@@ -9,12 +9,13 @@ from __future__ import annotations
 
 import time
 
-from .backend import AppWindow, Backend, BackendError
+from .backend import AppWindow, Backend, BackendError, WindowInfo
 from .control import Control
-from .geometry import Rect
 
 RAISE_WAIT_S = 1.0  # longest wait for a raised window to become active
 POLL_S = 0.05
+SHEET_CENTRE_TOLERANCE = 2.0  # points: a sheet is centred on its window
+SHEET_TOP_MAX = 150.0  # points: a sheet hangs just below its window's title bar and toolbar
 
 
 class WrongTarget(Exception):
@@ -45,22 +46,33 @@ def pointer_receiver(backend: Backend, gx: float, gy: float) -> AppWindow | None
     return AppWindow(w.pid, w.app, w)
 
 
-def _inside(inner: Rect, outer: Rect) -> bool:
-    return (outer.x <= inner.x and outer.y <= inner.y
-            and inner.x + inner.width <= outer.x + outer.width
-            and inner.y + inner.height <= outer.y + outer.height)
+def _sheet_of(w: WindowInfo, tw: WindowInfo) -> bool:
+    """Shaped like a sheet of tw: untitled, centred on it, its top edge just below tw's top.
+    A sheet may be wider or taller than a small window, so it need not lie inside it."""
+    centre, target_centre = w.bounds.x + w.bounds.width / 2, tw.bounds.x + tw.bounds.width / 2
+    return (not w.title and abs(centre - target_centre) <= SHEET_CENTRE_TOLERANCE
+            and 0 <= w.bounds.y - tw.bounds.y <= SHEET_TOP_MAX)
+
+
+def _part_of(w: WindowInfo, tw: WindowInfo) -> bool:
+    """w is tw itself, one of its app's menus and pop-ups (above ordinary windows) or its sheet;
+    never the app's desktop (below them) or another window of the app."""
+    if w.id == tw.id:
+        return True
+    if w.pid != tw.pid:
+        return False
+    return w.layer > 0 or (w.layer == 0 and _sheet_of(w, tw))
 
 
 def check_target(backend: Backend, target: str, r: AppWindow | None) -> None:
     """target: an app name (any case) or a window id from list_windows. A window takes its own
-    menus and pop-ups (same app, another layer) and sheets (same app, inside the window)."""
+    menus, pop-ups and sheets."""
     if target.isdigit():
         tw = next((w for w in backend.list_windows() if w.id == target), None)
         if tw is None:
             raise WrongTarget(f"window {target} is not on screen (call list_windows)")
         w = r.window if r is not None else None
-        if w is not None and (w.id == tw.id or (w.pid == tw.pid and (
-                w.layer != 0 or _inside(w.bounds, tw.bounds)))):
+        if w is not None and _part_of(w, tw):
             return
     elif r is not None and r.app.casefold() == target.casefold():
         return
@@ -70,6 +82,27 @@ def check_target(backend: Backend, target: str, r: AppWindow | None) -> None:
 def _active(backend: Backend, window_id: str) -> bool:
     front = backend.front_window()
     return front is not None and front.window is not None and front.window.id == window_id
+
+
+def wait_active(backend: Backend, control: Control, window_id: str) -> bool:
+    """Wait up to RAISE_WAIT_S for the window to become the active one; whether it did."""
+    deadline = time.monotonic() + RAISE_WAIT_S
+    while not _active(backend, window_id):
+        if time.monotonic() >= deadline:
+            return False
+        control.sleep(POLL_S)  # wakes and raises at once on stop or cancel
+    return True
+
+
+def covers(backend: Backend, r: AppWindow | None, gx: float, gy: float) -> bool:
+    """Bringing r's ordinary window to the front would cover the point: it lies in the window's
+    frame, under another ordinary window (or the desktop). Menus, panels and the Dock stay on
+    top of it anyway."""
+    w = r.window if r is not None else None
+    if w is None or w.layer != 0 or not w.bounds.contains(gx, gy):
+        return False
+    other = backend.window_at(gx, gy)
+    return other is not None and other.id != w.id and other.layer <= 0
 
 
 def bring_forward(
@@ -87,11 +120,8 @@ def bring_forward(
         backend.focus_window(w.id)
     except BackendError as exc:
         return f"could not bring it to the front first: {exc}"
-    deadline = time.monotonic() + RAISE_WAIT_S
-    while not _active(backend, w.id):
-        if time.monotonic() >= deadline:
-            return "it did not come to the front within 1 s; the click may only have activated it"
-        control.sleep(POLL_S)  # wakes and raises at once on stop or cancel
+    if not wait_active(backend, control, w.id):
+        return "it did not come to the front within 1 s; the click may only have activated it"
     return "brought it to the front first"
 
 

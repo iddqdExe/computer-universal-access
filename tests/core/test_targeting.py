@@ -158,3 +158,32 @@ def test_an_unknown_receiver_is_never_the_target(fake):
 ])
 def test_sequence_summaries(count, receivers, notes, text):
     assert summarize_sequence(count, receivers, notes) == text
+
+
+DESKTOP = WindowInfo("1", "Finder", 9, "", Rect(0, 0, 1728, 1117), layer=-2147483603)
+INFO = WindowInfo("14", "Finder", 9, "Documents Info", Rect(150, 150, 250, 300))
+NARROW = WindowInfo("16", "Finder", 9, "Narrow", Rect(500, 100, 300, 400))
+WIDE_SHEET = WindowInfo("17", "Finder", 9, "", Rect(400, 128, 500, 250))
+
+
+def test_a_window_target_refuses_the_desktop_of_its_app(fake):
+    fake.windows = [DOCS, DESKTOP]
+    with pytest.raises(WrongTarget):
+        check_target(fake, "11", AppWindow(9, "Finder", DESKTOP))
+
+
+def test_a_window_target_refuses_a_smaller_titled_window_of_its_app_over_it(fake):
+    fake.windows = [INFO, DOCS]
+    with pytest.raises(WrongTarget, match='Finder "Documents Info"'):
+        check_target(fake, "11", AppWindow(9, "Finder", INFO))
+
+
+def test_a_window_target_takes_a_sheet_wider_than_itself(fake):
+    fake.windows = [WIDE_SHEET, NARROW]
+    check_target(fake, "16", AppWindow(9, "Finder", WIDE_SHEET))
+
+
+def test_a_sheet_of_another_window_is_not_the_target(fake):
+    fake.windows = [WIDE_SHEET, NARROW, DOCS]
+    with pytest.raises(WrongTarget):
+        check_target(fake, "11", AppWindow(9, "Finder", WIDE_SHEET))

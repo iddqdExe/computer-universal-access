@@ -126,7 +126,9 @@ def _find_ax_window(pid: int, title: str, x: float, y: float):
 
 
 def focus_window(window_id: str) -> None:
-    """Only this window comes forward: main in its app first, then the app without the rest."""
+    """Only this window comes forward: main in its app first, then the app without the rest.
+    If Accessibility cannot find the window (games, Java apps, sheets), the app still comes
+    forward with its front window; callers check which window is active."""
     infos = None
     if window_id.isdigit():
         infos = Quartz.CGWindowListCopyWindowInfo(
@@ -138,13 +140,9 @@ def focus_window(window_id: str) -> None:
     if NSRunningApplication.runningApplicationWithProcessIdentifier_(w.pid) is None:
         raise BackendError(f"The app that owns window {window_id} is no longer running.")
     ax_window = _find_ax_window(w.pid, w.title, w.bounds.x, w.bounds.y)
-    if ax_window is None:
-        raise BackendError(
-            f"Window {window_id} of {w.app} was not found through Accessibility "
-            "(run check_setup)."
-        )
-    AXUIElementSetAttributeValue(ax_window, kAXMainAttribute, True)
-    AXUIElementPerformAction(ax_window, kAXRaiseAction)
+    if ax_window is not None:
+        AXUIElementSetAttributeValue(ax_window, kAXMainAttribute, True)
+        AXUIElementPerformAction(ax_window, kAXRaiseAction)
     apps.activate_app(w.pid)
 
 

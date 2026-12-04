@@ -1,9 +1,13 @@
 """Input lands where the agent aimed: activate-and-click, who got the input, the target check."""
 
+import re
+import time
+
 import pytest
 from mcp.client import Client
 
 from cua.config import Settings
+from cua.core import targeting
 from cua.core.backend import UIElement, Unsupported, WindowInfo
 from cua.core.geometry import Rect
 from cua.fake import FakeBackend
@@ -332,3 +336,51 @@ async def test_a_sequence_names_where_its_input_went(server, fake):
             {"action": "key_up", "combo": "shift"}], "screenshot": False})
     assert text(r) == ('Sequence done (3 steps); input went to step 1 → Finder "Documents", '
                        'step 2 → Notes "Ideas".')
+
+
+CHAT = WindowInfo("51", "ChatGPT", 77, "Chat", Rect(400, 200, 500, 300))  # over part of DOCS
+
+
+async def test_a_drag_does_not_raise_a_window_over_its_drop_point(server, runtime, fake):
+    fake.windows, fake.front = [CHAT, DOCS], 77
+    async with Client(server) as c:
+        a = await px(c, runtime, *IN_DOCS)
+        b = await px(c, runtime, 500, 300)  # inside DOCS's frame, under CHAT
+        r = await c.call_tool("drag", {"x1": a["x"], "y1": a["y"], "x2": b["x"], "y2": b["y"],
+                                       "screenshot": False})
+    assert text(r) == ('Dragged → Finder "Documents" (left it in the background: bringing it '
+                       'to the front would cover the drop point).')
+    assert calls(fake, "focus_window") == []
+
+
+async def test_a_raise_in_a_sequence_does_not_eat_the_waits_after_it(
+        server, runtime, fake, monkeypatch):
+    monkeypatch.setattr(targeting, "RAISE_WAIT_S", 0.3)
+    fake.windows, fake.front = [NOTES, DOCS], 42
+    fake.focus_takes_effect = False  # the raise waits the full 0.3 s
+    async with Client(server) as c:
+        p = await px(c, runtime, *IN_DOCS)
+        t0 = time.perf_counter()
+        await c.call_tool("run_sequence", {"steps": [
+            {"action": "click", **p}, {"action": "wait", "ms": 300}], "screenshot": False})
+        elapsed = time.perf_counter() - t0
+    assert elapsed >= 0.55
+
+
+async def test_focus_window_says_when_the_window_did_not_come_forward(server, fake, monkeypatch):
+    monkeypatch.setattr(targeting, "RAISE_WAIT_S", 0.1)
+    fake.windows, fake.front = [NOTES, DOCS], 42
+    fake.focus_takes_effect = False
+    async with Client(server) as c:
+        r = await c.call_tool("focus_window", {"window_id": "11", "screenshot": False})
+    assert not r.is_error
+    assert text(r) == "Window 11 did not come to the front within 1 s."
+
+
+async def test_instructions_name_exactly_the_tools_that_take_a_target(server):
+    async with Client(server) as c:
+        tools = (await c.list_tools()).tools
+    with_target = {t.name for t in tools if "target" in t.input_schema["properties"]}
+    flat = " ".join(INSTRUCTIONS.split())
+    head = flat.split(" take an optional target")[0].rsplit(". ", 1)[-1]
+    assert set(re.findall(r"[a-z_]+", head)) - {"and"} == with_target

@@ -137,7 +137,10 @@ def run_sequence(
     control: Control,
     sleep_until: Callable[[float], None],
     clock: Callable[[], float],
+    prepare: Callable[[Any], None] | None = None,
 ) -> list[Any]:
+    """prepare(step) runs before a step (a check, raising a window); its time moves the rest
+    of the schedule, so the waits after it keep their length."""
     start = clock()
     offset = 0.0
     shots: list[Any] = []
@@ -148,6 +151,10 @@ def run_sequence(
                 offset += step.ms / 1000
                 sleep_until(start + offset)
                 continue
+            if prepare is not None:
+                before = clock()
+                prepare(step)
+                start += clock() - before
             result = perform(step)
             offset += estimate_ms([step]) / 1000
             if step.action == "screenshot":
