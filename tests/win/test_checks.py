@@ -53,4 +53,4 @@ def test_setup_hints_follow_the_last_check(monkeypatch):
     assert backend.permissions()["screen_capture"] is False
     (hint,) = backend.setup_hints()
     assert "captured" in hint
-    assert backend.open_permission_settings("screen_capture") is None
+    assert backend.open_permission_settings("screen_capture") is False

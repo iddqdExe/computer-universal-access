@@ -361,6 +361,22 @@ async def test_check_setup_opens_missing_settings(server, fake):
     assert "Fake backend: nothing to set up." in text(r)  # how to grant it
 
 
+async def test_check_setup_does_not_claim_a_settings_page_that_did_not_open(server, fake):
+    fake.granted["screen_recording"] = False
+    fake.open_permission_settings = lambda name: False
+    async with Client(server) as c:
+        r = await c.call_tool("check_setup", {})
+    assert "screen_recording: missing" in text(r)
+    assert "opened the settings page" not in text(r)
+
+
+async def test_check_setup_says_when_it_opened_a_settings_page(server, fake):
+    fake.granted["screen_recording"] = False
+    async with Client(server) as c:
+        r = await c.call_tool("check_setup", {})
+    assert "opened the settings page for screen_recording" in text(r)
+
+
 async def test_check_setup_gives_no_setup_hints_when_everything_is_granted(server):
     async with Client(server) as c:
         r = await c.call_tool("check_setup", {})

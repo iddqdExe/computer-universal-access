@@ -206,8 +206,9 @@ class WinBackend:
         self._failed = {name for name, ok in result.items() if not ok}
         return result
 
-    def open_permission_settings(self, name: str) -> None:
+    def open_permission_settings(self, name: str) -> bool:
         """Windows has no permission to grant, so there is no page to open."""
+        return False
 
     def setup_hints(self) -> list[str]:
         return checks.setup_hints(self._failed)

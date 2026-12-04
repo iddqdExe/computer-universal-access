@@ -183,8 +183,9 @@ class FakeBackend:
     def permissions(self) -> dict[str, bool]:
         return dict(self.granted)
 
-    def open_permission_settings(self, name: str) -> None:
+    def open_permission_settings(self, name: str) -> bool:
         self._record("open_permission_settings", name)
+        return True
 
     def setup_hints(self) -> list[str]:
         return ["Fake backend: nothing to set up."]

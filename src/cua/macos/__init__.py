@@ -104,8 +104,8 @@ class MacBackend:
     def permissions(self) -> dict[str, bool]:
         return _permissions.permissions()
 
-    def open_permission_settings(self, name: str) -> None:
-        _permissions.open_permission_settings(name)
+    def open_permission_settings(self, name: str) -> bool:
+        return _permissions.open_permission_settings(name)
 
     def setup_hints(self) -> list[str]:
         return _permissions.setup_hints()
