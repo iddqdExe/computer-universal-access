@@ -46,6 +46,20 @@ def test_check_passes_a_result_through_and_names_a_failed_call(monkeypatch):
         api.check(0, "SetForegroundWindow")
 
 
+def test_fake_dll_stands_in_for_a_dll_and_is_undone(fake_dll, monkeypatch):
+    from cua.win import api
+
+    if sys.platform == "win32":
+        _ = api.user32  # loaded and cached: the fake must give the real one back
+    before = vars(api).get("user32")
+    fake = fake_dll("user32", IsWindow=lambda hwnd: 1)
+    assert api.user32 is fake and api.user32.IsWindow(5) == 1
+    monkeypatch.undo()
+    assert vars(api).get("user32") is before
+    with pytest.raises(ValueError, match="user23"):
+        fake_dll("user23")
+
+
 def test_win_backend_is_a_click_activating_win32_backend():
     from cua.win import WinBackend
 

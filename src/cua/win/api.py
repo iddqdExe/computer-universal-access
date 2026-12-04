@@ -2,7 +2,9 @@
 
 This is the only module that loads a DLL. Each DLL loads on first use (`api.user32`), with
 its prototypes applied, so every cua.win module imports on any OS and its pure logic is unit
-tested on a Mac; using a DLL off Windows raises BackendError.
+tested on a Mac; using a DLL off Windows raises BackendError. Tests fake a DLL with the
+`fake_dll` fixture (tests/win/conftest.py), which sets it in vars(api): monkeypatch.setattr and
+hasattr go through __getattr__ and so load the real DLL, or raise BackendError off Windows.
 
 Types are fixed-width: on macOS ctypes.wintypes.DWORD is 8 bytes and c_long is 64-bit, while
 on Windows both are 4. WCHAR is c_wchar, which is 2 bytes only on Windows.
