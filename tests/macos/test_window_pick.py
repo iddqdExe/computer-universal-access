@@ -45,3 +45,11 @@ def test_the_active_window_is_the_topmost_one_only_if_the_front_app_owns_it():
     assert windows._active_window(9, [chrome, finder]) is None
     assert windows._active_window(9, [finder, chrome]) is finder
     assert windows._active_window(9, []) is None
+
+
+def test_tiny_windows_on_top_are_not_the_active_window():
+    """TextEdit's autocorrect bubble is two tiny untitled windows over the document."""
+    doc = WindowInfo("33646", "TextEdit", 7, "Untitled", Rect(185, 83, 586, 488))
+    bubble = [WindowInfo("33649", "TextEdit", 7, "", Rect(183, 200, 60, 22)),
+              WindowInfo("33648", "TextEdit", 7, "", Rect(175, 184, 75, 45))]
+    assert windows._active_window(7, [*bubble, doc]) is doc

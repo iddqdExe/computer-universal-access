@@ -384,3 +384,18 @@ async def test_instructions_name_exactly_the_tools_that_take_a_target(server):
     flat = " ".join(INSTRUCTIONS.split())
     head = flat.split(" take an optional target")[0].rsplit(". ", 1)[-1]
     assert set(re.findall(r"[a-z_]+", head)) - {"and"} == with_target
+
+
+TE_DOC = WindowInfo("61", "TextEdit", 71, "Untitled", Rect(100, 100, 600, 400))
+TE_BUBBLE = WindowInfo("62", "TextEdit", 71, "", Rect(180, 200, 60, 22))  # autocorrect bubble
+
+
+async def test_a_tiny_window_over_the_document_does_not_slow_or_block_input(
+        server, runtime, fake):
+    fake.windows, fake.front = [TE_BUBBLE, TE_DOC], 71
+    async with Client(server) as c:
+        click = await c.call_tool("click", {**await px(c, runtime, 400, 400),
+                                            "screenshot": False})
+        key = await c.call_tool("key", {"combo": "shift", "target": "61", "screenshot": False})
+    assert text(click) == 'Clicked → TextEdit "Untitled".'
+    assert text(key) == 'Pressed shift → TextEdit "Untitled".'

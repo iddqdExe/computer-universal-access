@@ -43,6 +43,16 @@ class WindowInfo:
     layer: int = 0  # 0: an ordinary app window; menus, the Dock and the menu bar sit above
 
 
+HELPER_MAX_WIDTH = 120.0  # points
+HELPER_MAX_HEIGHT = 60.0
+
+
+def is_helper(w: WindowInfo) -> bool:
+    """A tiny window such as TextEdit's autocorrect bubble: it sits over a document but never
+    takes input, so it is never the active window and is never raised."""
+    return w.bounds.width <= HELPER_MAX_WIDTH and w.bounds.height <= HELPER_MAX_HEIGHT
+
+
 @dataclass(frozen=True)
 class AppWindow:
     """An app and its window that gets input (None: the app has no active window)."""

@@ -29,7 +29,7 @@ from ApplicationServices import (
     kAXWindowsAttribute,
 )
 
-from ..core.backend import AppWindow, BackendError, WindowInfo
+from ..core.backend import AppWindow, BackendError, WindowInfo, is_helper
 from ..core.geometry import Rect
 from . import apps
 
@@ -87,8 +87,10 @@ def window_at(gx: float, gy: float) -> WindowInfo | None:
 
 
 def _active_window(pid: int, windows: list[WindowInfo]) -> WindowInfo | None:
-    """The topmost ordinary window, if the front app owns it (a sheet over it counts too)."""
-    return windows[0] if windows and windows[0].pid == pid else None
+    """The topmost ordinary window, if the front app owns it (a sheet over it counts too).
+    Tiny helper windows on top (an autocorrect bubble) are passed over."""
+    top = next((w for w in windows if not is_helper(w)), None)
+    return top if top is not None and top.pid == pid else None
 
 
 def front_window() -> AppWindow | None:
