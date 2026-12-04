@@ -1,10 +1,11 @@
-"""Live apps: Notepad launched by its exe name and closed again, the test window brought back by
-its pid from under a second test window, the app in front, the app these tests run in, and the
-Start menu's list from PowerShell.
+"""Live apps: Notepad launched by its exe name in front of the test window and closed again, the
+test window brought back by its pid from under a second test window, the app in front, the app
+these tests run in, and the Start menu's list from PowerShell.
 
-The only input sent is the unassigned key focus_window may press while the second test window
-is the active window on top (require_front). Notepad gets no input: it is closed with WM_CLOSE,
-and ended if it is still there a few seconds later, whatever the test did."""
+The only input sent is the unassigned key focus_window may press (launch_app brings the new
+window forward with it). It goes to the active window: a test window that require_front found
+on top, or the Notepad the test started. Notepad is closed with WM_CLOSE, and ended if it is
+still there a few seconds later, whatever the test did."""
 
 import contextlib
 import os
@@ -49,13 +50,23 @@ def front_id(backend):
     return front.window.id if front is not None and front.window is not None else None
 
 
-def test_launch_notepad_by_exe_name(backend):
+def front_pid(backend):
+    front = backend.front_window()
+    return front.pid if front is not None else None
+
+
+def test_launch_notepad_by_exe_name(backend, target):
+    require_front(backend, target)  # where the key focus_window may press goes
     before = notepads()
     try:
         backend.launch_app("notepad")
-        launched = [w for w in backend.list_windows()
-                    if w.exe == "notepad" and w.pid not in before]
+        launched = {w.pid for w in backend.list_windows()
+                    if w.exe == "notepad" and w.pid not in before}
         assert launched, [(w.app, w.exe, w.title) for w in backend.list_windows()]
+        deadline = time.monotonic() + WAIT_S
+        while front_pid(backend) not in launched and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert front_pid(backend) in launched, backend.front_window()  # in front of the target
     finally:
         close_notepads(backend, before)
 

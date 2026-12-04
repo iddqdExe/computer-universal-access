@@ -20,7 +20,7 @@ OWN = os.getpid()
 NOTEPAD = r"C:\Windows\System32\notepad.exe"
 CALCULATOR_ID = "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"
 NOTEPAD_ID = r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\notepad.exe"
-SEE_MASK = 0x40 | 0x100 | 0x400 | 0x8000  # NOCLOSEPROCESS, NOASYNC, FLAG_NO_UI, NO_CONSOLE
+SEE_MASK = 0x40 | 0x100 | 0x400  # NOCLOSEPROCESS, NOASYNC, FLAG_NO_UI; never NO_CONSOLE (0x8000)
 STA = 0x2 | 0x4  # COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE
 WAIT_TIMEOUT = 0x102
 POWERSHELL = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
@@ -253,22 +253,28 @@ def registry(monkeypatch, tmp_path):
 
 
 @pytest.fixture
-def search_path(fake_dll):
-    found = {}  # file name with the extension SearchPathW appends -> path
-    asked = []
+def search_path(fake_dll, monkeypatch, tmp_path):
+    """SearchPathW over the real files of the folders it is given, as Windows searches them."""
+    asked = []  # (folders, name)
 
     def SearchPathW(path, name, extension, size, buffer, file_part):
-        assert (path, extension, file_part) == (None, ".exe", None)
+        assert (extension, file_part) == (".exe", None)
+        assert path is not None  # NULL would search the current folder too
         assert size == len(buffer)
-        asked.append(name)
+        asked.append((path, name))
         full = name if "." in name else name + extension
-        if full.lower() not in found:
-            return 0
-        buffer.value = found[full.lower()]
-        return len(buffer.value)
+        for folder in path.split(";"):
+            if os.path.isfile(os.path.join(folder, full)):
+                buffer.value = os.path.join(folder, full)
+                return len(buffer.value)
+        return 0
 
     fake_dll("kernel32", SearchPathW=SearchPathW)
-    return types.SimpleNamespace(found=found, asked=asked)
+    monkeypatch.setenv("SystemRoot", r"C:\Windows")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    monkeypatch.setenv("PATH", str(bin_dir))
+    return types.SimpleNamespace(asked=asked, bin=bin_dir)
 
 
 def test_find_exe_takes_an_existing_path(tmp_path, search_path, registry):
@@ -281,12 +287,40 @@ def test_find_exe_takes_an_existing_path(tmp_path, search_path, registry):
     assert search_path.asked == [] and registry.opened == []  # a path is not searched for
 
 
-def test_find_exe_on_the_search_path(tmp_path, search_path, registry):
-    notepad = tmp_path / "notepad.exe"
-    notepad.write_bytes(b"MZ")
-    search_path.found["notepad.exe"] = str(notepad)
-    assert apps.find_exe("notepad") == apps.find_exe("notepad.exe") == str(notepad)
+@pytest.mark.parametrize("name", [r"Tools\app.exe", "./Tools/app.exe", r"..\app.exe"])
+def test_find_exe_refuses_a_relative_path(tmp_path, monkeypatch, search_path, registry, name):
+    (tmp_path / "Tools").mkdir()
+    (tmp_path / "Tools" / "app.exe").write_bytes(b"MZ")
+    monkeypatch.chdir(tmp_path / "Tools")
+    with pytest.raises(BackendError, match=r"is a relative path; give the full path of the "
+                                           r"program\.$"):
+        apps.find_exe(name)
+    assert search_path.asked == [] and registry.opened == []
+
+
+def test_find_exe_on_the_search_path(search_path, registry):
+    tool = search_path.bin / "cua-tool.exe"
+    tool.write_bytes(b"MZ")
+    assert apps.find_exe("cua-tool") == apps.find_exe("cua-tool.exe") == str(tool)
     assert registry.opened == []
+
+
+def test_find_exe_never_takes_a_program_of_the_current_folder(tmp_path, monkeypatch,
+                                                              search_path, registry):
+    project = tmp_path / "project"  # the server's folder: a cloned repository, say
+    (project / "sub").mkdir(parents=True)
+    (project / "chrome.exe").write_bytes(b"MZ")
+    (project / "sub" / "chrome.exe").write_bytes(b"MZ")
+    monkeypatch.chdir(project)
+    quoted = tmp_path / "Program Files"
+    quoted.mkdir()
+    monkeypatch.setenv("PATH", f'.;sub;;{search_path.bin}; "{quoted}" ')
+    assert apps.find_exe("chrome") is None
+    (folders, name), = search_path.asked
+    assert folders == rf"C:\Windows\System32;C:\Windows;{search_path.bin};{quoted}"
+    installed = quoted / "chrome.exe"
+    installed.write_bytes(b"MZ")
+    assert apps.find_exe("chrome") == str(installed)
 
 
 def test_find_exe_under_app_paths_the_users_first(tmp_path, search_path, registry):
@@ -442,8 +476,17 @@ class FakeShell:
 def shell(clock, fake_dll, monkeypatch):
     s = FakeShell(clock, fake_dll)
     s.windows = []  # (from this clock time on, the window) as list_windows lists them
+    s.focused = []
+    s.focus_fails = False
+
+    def focus_window(window_id):
+        s.focused.append(window_id)
+        if s.focus_fails:
+            raise BackendError(f"No window with id {window_id}; call list_windows for current ids.")
+
     monkeypatch.setattr(windows, "list_windows",
                         lambda: [w for at, w in s.windows if clock.now >= at])
+    monkeypatch.setattr(windows, "focus_window", focus_window)
     monkeypatch.setattr(apps, "find_exe", lambda name: NOTEPAD if name.lower() == "notepad"
                         else None)
     monkeypatch.setattr(apps, "start_menu_shortcuts", lambda: [("Paint", r"C:\Menu\Paint.lnk")])
@@ -452,9 +495,9 @@ def shell(clock, fake_dll, monkeypatch):
     return s
 
 
-def test_launch_app_starts_an_exe_and_waits_for_its_window(shell, clock):
+def test_launch_app_starts_an_exe_and_brings_its_window_forward(shell, clock):
     start = clock.now
-    shell.windows = [(start + 2.0, window(4321))]
+    shell.windows = [(start + 2.0, window(4321, hwnd=0x10))]
     apps.launch_app("notepad")
     assert shell.infos == [dict(cbSize=112, fMask=SEE_MASK, hwnd=None, lpVerb=None,
                                 lpFile=NOTEPAD, lpParameters=None, lpDirectory=None, nShow=1)]
@@ -463,17 +506,51 @@ def test_launch_app_starts_an_exe_and_waits_for_its_window(shell, clock):
     # ShellExecuteExW runs on a thread of its own, in a single-threaded apartment
     assert shell.threads[0] is shell.threads[1] is not threading.current_thread()
     assert shell.closed == [0x99]
+    assert shell.focused == ["16"]
     assert clock.now == pytest.approx(start + 2.0, abs=0.11)
 
 
 def test_the_window_may_be_of_another_process_with_the_programs_name(shell, clock):
     # Chrome or the Store's Notepad hand the launch to a process of their own and exit
-    shell.windows = [(0, window(1111, exe="chrome", app="Google Chrome")),
-                     (clock.now + 1.0, window(2222, exe="notepad", app="Блокнот"))]
+    shell.windows = [(0, window(1111, exe="chrome", app="Google Chrome", hwnd=0x11)),
+                     (clock.now + 1.0, window(2222, exe="notepad", app="Блокнот", hwnd=0x12))]
     start = clock.now
     apps.launch_app("NOTEPAD")
     assert clock.now == pytest.approx(start + 1.0, abs=0.11)
-    assert shell.closed == [0x99]
+    assert shell.focused == ["18"] and shell.closed == [0x99]
+
+
+def test_an_open_window_of_the_program_does_not_end_the_wait_for_its_new_one(shell, clock):
+    shell.windows = [(0, window(2222, hwnd=0x20)), (clock.now + 2.0, window(4321, hwnd=0x21))]
+    start = clock.now
+    apps.launch_app("notepad")
+    assert clock.now == pytest.approx(start + 2.0, abs=0.11)
+    assert shell.focused == ["33"]
+
+
+def test_without_a_new_window_the_programs_open_window_comes_forward(shell, clock):
+    # a program that brings its open window back instead of opening one
+    shell.windows = [(0, window(1111, exe="chrome", app="Google Chrome", hwnd=0x11)),
+                     (0, window(2222, hwnd=0x20))]
+    start = clock.now
+    apps.launch_app("notepad")
+    assert clock.now == pytest.approx(start + 0.5 + 3.0, abs=0.11)
+    assert shell.focused == ["32"]
+
+
+def test_a_new_window_of_the_program_comes_before_another_new_window(shell, clock):
+    at = clock.now + 1.0
+    shell.windows = [(at, window(999, exe="outlook", app="Outlook", hwnd=0x30)),
+                     (at, window(4321, hwnd=0x31))]
+    apps.launch_app("notepad")
+    assert shell.focused == ["49"]
+
+
+def test_a_window_that_cannot_come_forward_does_not_fail_the_launch(shell, clock):
+    shell.windows = [(clock.now + 1.0, window(4321, hwnd=0x10))]
+    shell.focus_fails = True  # it closed at once
+    apps.launch_app("notepad")
+    assert shell.focused == ["16"]
 
 
 def test_a_program_without_a_window_is_waited_for_three_seconds_after_it_started(shell, clock):
@@ -481,7 +558,7 @@ def test_a_program_without_a_window_is_waited_for_three_seconds_after_it_started
     start = clock.now
     apps.launch_app("notepad")
     assert clock.now == pytest.approx(start + 4.0 + 3.0, abs=0.11)
-    assert shell.closed == [0x99]
+    assert shell.closed == [0x99] and shell.focused == []
 
 
 def test_the_window_wait_ends_ten_seconds_after_the_launch(shell, clock):
@@ -495,26 +572,30 @@ def test_a_program_that_never_waits_for_input_did_not_start(shell, clock):
     shell.idle_s, shell.idle_result = 10.0, WAIT_TIMEOUT
     with pytest.raises(BackendError, match=r"^notepad did not start within 10 s\.$"):
         apps.launch_app("notepad")
-    assert shell.closed == [0x99]
+    assert shell.closed == [0x99] and shell.focused == []
     shell.closed.clear()
-    shell.windows = [(0, window(4321))]  # yet a window of it is there: it did start
+    shell.windows = [(0, window(4321, hwnd=0x10))]  # yet a window of it is there: it did start
     apps.launch_app("notepad")
-    assert shell.closed == [0x99]
+    assert shell.closed == [0x99] and shell.focused == ["16"]
 
 
 def test_a_shortcut_opens_and_its_window_has_the_shortcuts_name(shell, clock):
     shell.process = None  # the program that took the shortcut was running already
-    shell.windows = [(clock.now + 5.0, window(777, exe="mspaint", app="Paint"))]
+    shell.windows = [(clock.now + 5.0, window(777, exe="mspaint", app="Paint", hwnd=0x50))]
     start = clock.now
     apps.launch_app("paint")
     assert [i["lpFile"] for i in shell.infos] == [r"C:\Menu\Paint.lnk"]
     assert not any(c[0] == "WaitForInputIdle" for c in shell.calls) and shell.closed == []
     assert clock.now == pytest.approx(start + 5.0, abs=0.11)  # no process to wait on: up to 10 s
+    assert shell.focused == ["80"]
 
 
 def test_an_app_of_the_start_menus_list_opens_through_the_shell(shell, clock):
     shell.process = 0x55  # explorer.exe, which hands the app to the shell and exits
-    shell.windows = [(clock.now + 6.0, window(888, exe="calculatorapp", app="Calculator"))]
+    # its process is not named as the Start menu names it: its window is the new one
+    shell.windows = [(0, window(1111, exe="chrome", app="Google Chrome", hwnd=0x11)),
+                     (clock.now + 6.0, window(888, exe="calculatorapp", app="CalculatorApp",
+                                              hwnd=0x40))]
     start = clock.now
     apps.launch_app("calculator")
     info, = shell.infos
@@ -523,6 +604,7 @@ def test_an_app_of_the_start_menus_list_opens_through_the_shell(shell, clock):
     assert not any(c[0] == "WaitForInputIdle" for c in shell.calls)
     assert shell.closed == [0x55]
     assert clock.now == pytest.approx(start + 6.0, abs=0.11)
+    assert shell.focused == ["64"]
 
 
 def test_an_app_opened_through_the_shell_without_a_window_returns_after_ten_seconds(shell,
@@ -530,6 +612,16 @@ def test_an_app_opened_through_the_shell_without_a_window_returns_after_ten_seco
     start = clock.now
     apps.launch_app("Calculator")
     assert clock.now == pytest.approx(start + 10.0, abs=0.11)
+    assert shell.focused == []
+
+
+def test_an_app_running_already_that_took_the_request_comes_forward_after_three_seconds(shell,
+                                                                                         clock):
+    shell.windows = [(0, window(888, exe="calculatorapp", app="Calculator", hwnd=0x41))]
+    start = clock.now
+    apps.launch_app("Calculator")
+    assert clock.now == pytest.approx(start + 3.0, abs=0.11)
+    assert shell.focused == ["65"]
 
 
 def test_a_failed_launch_names_the_windows_error(shell, monkeypatch):

@@ -1,18 +1,19 @@
 """Launching programs, the app in front, bringing an app forward and the app Claude Code runs in.
 
 launch_app looks for a program by name in this order and stops at the first it finds: (1) an
-existing path, or an exe on the search path or registered under App Paths ("notepad",
-"chrome"); (2) a Start menu shortcut of the user or of all users, by its file name; (3) an app of
-the Start menu's list, Store apps among them, by the name the Start menu shows ("Блокнот" on a
-Russian Windows), from PowerShell's Get-StartApps; it opens through shell:AppsFolder. Names
-match without regard to case or an .exe or .lnk extension. Without PowerShell, (1) and (2) still
-work.
+existing full path, or an exe in Windows' folders, on PATH or registered under App Paths
+("notepad", "chrome"), never in the current folder; (2) a Start menu shortcut of the user or of
+all users, by its file name; (3) an app of the Start menu's list, Store apps among them, by the
+name the Start menu shows ("Блокнот" on a Russian Windows), from PowerShell's Get-StartApps; it
+opens through shell:AppsFolder. Names match without regard to case or an .exe or .lnk
+extension. Without PowerShell, (1) and (2) still work. The window it opens comes to the front.
 
 The pids are those of windows.list_windows: a UWP app's is that of its CoreWindow.
 """
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import difflib
 import json
@@ -37,8 +38,9 @@ GET_START_APPS = ("[Console]::OutputEncoding = [Text.Encoding]::UTF8; "
                   "Get-StartApps | ConvertTo-Json -Compress")
 CREATE_NO_WINDOW = 0x08000000
 # ShellExecuteExW: give the process handle; finish before returning (its thread then ends); no
-# error dialogs; a console program gets a console of its own, never the server's
-SEE_MASK = 0x00000040 | 0x00000100 | 0x00000400 | 0x00008000
+# error dialogs. Not SEE_MASK_NO_CONSOLE (0x8000): that would give a console program the server's
+# console; without it, it gets a new console of its own, as from Win+R.
+SEE_MASK = 0x00000040 | 0x00000100 | 0x00000400
 _SW_SHOWNORMAL = 1
 _COINIT_APARTMENTTHREADED, _COINIT_DISABLE_OLE1DDE = 0x2, 0x4
 _WAIT_TIMEOUT = 0x102
@@ -121,17 +123,33 @@ def find_shortcut(name: str, dirs: list[Path]) -> Path | None:
 
 
 def find_exe(name: str) -> str | None:
-    """The file a name stands for: an existing path, else an exe on the search path ("notepad")
-    or registered under App Paths ("chrome", which is on no search path)."""
+    """The file a name stands for: an existing full path, else an exe in Windows' folders or on
+    PATH ("notepad") or registered under App Paths ("chrome", which is on no search path).
+
+    The current folder is never searched: it is the server's, which is the user's project, and a
+    chrome.exe planted there must not run for "chrome". So a relative path is refused too."""
     if PureWindowsPath(name).name != name:  # a path
-        return os.path.abspath(name) if os.path.isfile(name) else None
+        if not os.path.isabs(name):
+            raise BackendError(f"'{name}' is a relative path; give the full path of the program.")
+        return name if os.path.isfile(name) else None
     if not _key(name):
         return None
     found = create_unicode_buffer(_PATH_CHARS)
-    length = api.kernel32.SearchPathW(None, name, ".exe", _PATH_CHARS, found, None)
+    length = api.kernel32.SearchPathW(_search_path(), name, ".exe", _PATH_CHARS, found, None)
     if 0 < length < _PATH_CHARS and os.path.isfile(found.value):
         return found.value
     return _app_path(name)
+
+
+def _search_path() -> str:
+    """The folders a bare name is looked for in, for SearchPathW: Windows' own, then those of PATH
+    given by full path. Without it SearchPathW would search the current folder as well."""
+    folders = [_system_file("System32"), _system_file()]
+    for entry in os.environ.get("PATH", "").split(";"):
+        entry = entry.strip().strip('"')
+        if entry and os.path.isabs(entry):  # not ".", nor another folder relative to this one
+            folders.append(entry)
+    return ";".join(folders)
 
 
 def _app_path(name: str) -> str | None:
@@ -220,21 +238,28 @@ def resolve(name: str, exe_lookup: Callable[[str], str | None], shortcut_lookup:
 
 
 def launch_app(name: str) -> None:
-    """Start a program, open a shortcut or an app of the Start menu's list, and wait for a window
-    of it: up to 10 s for the program to start (to wait for input), then up to 3 s for the
-    window, as on the Mac. An app opened through the shell has no process to wait on: it gets the
-    10 s for its window. Its window is one of the process started, or of a program with the
-    name (Chrome hands a launch to the Chrome already running and exits)."""
+    """Start a program, open a shortcut or an app of the Start menu's list, wait for a window of
+    it and bring that window to the front, as `open -a` does on the Mac.
+
+    Up to 10 s for the program to start (to wait for input), then up to 3 s for the window, as on
+    the Mac. An app opened through the shell has no process to wait on: it gets the 10 s for its
+    window, or 3 s if a window of a program with its name is open already (that program took
+    the request). A window that was not there before the launch is the one; with no new window,
+    at the end, one of the process started or of a program with the name that was open already
+    (a program that brings its open window back instead of opening one)."""
     kind, target = resolve(name, find_exe, start_menu_shortcuts, start_apps)
-    deadline = time.monotonic() + LAUNCH_TIMEOUT_S
     if kind == "store":
         file, parameters = _system_file("explorer.exe"), rf"shell:AppsFolder\{target}"
         names = [name]
     else:
         file, parameters = target, None
         names = [name, PureWindowsPath(target).stem]
+    before = windows.list_windows()
+    running = any(_is_window_of(w, None, names) for w in before)
+    deadline = time.monotonic() + LAUNCH_TIMEOUT_S
     handle = _shell_execute(name, file, parameters)
-    pid, started, window_deadline = None, True, deadline
+    pid, started = None, True
+    window_deadline = min(deadline, time.monotonic() + WINDOW_WAIT_S) if running else deadline
     if handle:
         try:
             if kind != "store":  # explorer.exe hands the app to the shell's process and exits
@@ -244,11 +269,27 @@ def launch_app(name: str) -> None:
                 window_deadline = min(deadline, time.monotonic() + WINDOW_WAIT_S)
         finally:
             api.kernel32.CloseHandle(handle)
-    while not any(_is_window_of(w, pid, names) for w in windows.list_windows()):
-        if time.monotonic() >= window_deadline:
-            if not started:
-                raise BackendError(f"{name} did not start within {LAUNCH_TIMEOUT_S:.0f} s.")
-            return
+    found = _launched_window(pid, names, {w.id for w in before}, window_deadline)
+    if found is None:
+        if not started:
+            raise BackendError(f"{name} did not start within {LAUNCH_TIMEOUT_S:.0f} s.")
+        return
+    with contextlib.suppress(BackendError):  # it started: a window closed already is no failure
+        windows.focus_window(found.id)
+
+
+def _launched_window(pid: int | None, names: list[str], seen: set[str],
+                     deadline: float) -> WindowInfo | None:
+    """The first window not in `seen`, one of the process or with the name before another (a
+    Store app's process may have a name other than its Start menu name); at the deadline, one
+    of the process or with the name that was there before; None if there is none."""
+    while True:
+        listed = windows.list_windows()
+        new = [w for w in listed if w.id not in seen]
+        if new:
+            return next((w for w in new if _is_window_of(w, pid, names)), new[0])
+        if time.monotonic() >= deadline:
+            return next((w for w in listed if _is_window_of(w, pid, names)), None)
         time.sleep(_POLL_S)
 
 
