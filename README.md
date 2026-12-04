@@ -8,8 +8,9 @@ setups where built-in computer use is not available.
 The server is called `computer`, and its command is `cua-mcp`. It runs locally over stdio and
 sends nothing anywhere except to the Claude Code session that started it.
 
-> **Status: 0.1, macOS only.** Developed and tested on macOS 27 on Apple Silicon with two
-> displays. Older macOS versions are untested. Windows support is planned.
+> **Status: 0.1.** Developed and tested on macOS 27 on Apple Silicon with two displays. Older
+> macOS versions are untested. Windows support is in testing on the `feat/windows-backend`
+> branch: see [Windows (in testing)](#windows-in-testing).
 
 ## What it can do
 
@@ -133,16 +134,126 @@ All settings are optional environment variables. Pass them when adding the serve
 | `CUA_HOTKEY` | `ctrl+alt+esc` | Hotkey that stops the agent |
 | `CUA_IDLE_RELEASE_S` | `30` | Seconds without tool calls after which held keys and buttons are released |
 | `CUA_SETTLE_MS` | `250` | Pause after an action before its screenshot |
-| `CUA_AWAKE_MIN` | `10` | Minutes the Mac stays awake after the last tool call; `0` turns this off |
-| `CUA_LOG_DIR` | `~/Library/Logs/computer-universal-access` | Folder of the local action log |
+| `CUA_AWAKE_MIN` | `10` | Minutes the computer stays awake after the last tool call; `0` turns this off |
+| `CUA_LOG_DIR` | `~/Library/Logs/computer-universal-access`; on Windows `%LOCALAPPDATA%\computer-universal-access\logs` | Folder of the local action log |
 
 The action log (`actions.log`) records each tool call and its result. Typed text, clipboard
 contents, accessibility trees and window lists are never written to it, only their size.
 Results of actions do name the app and window that got the input.
 
+## Windows (in testing)
+
+The Windows version lives on the `feat/windows-backend` branch. So far it has run only on
+GitHub's Windows runner, with one 1024×768 monitor at 100 % scale. It now needs ordinary PCs:
+several monitors, other scales, your own apps.
+
+Requirements: Windows 10 version 2004 or later, or Windows 11, 64-bit;
+[Git for Windows](https://git-scm.com/download/win), whose Git Bash Claude Code uses; Claude
+Code; [uv](https://docs.astral.sh/uv/). Administrator rights are not needed to run it.
+
+### Install
+
+In PowerShell:
+
+```powershell
+powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+git clone -b feat/windows-backend https://github.com/iddqdExe/computer-universal-access.git C:\Tools\computer-universal-access
+cd C:\Tools\computer-universal-access
+uv sync --no-dev
+```
+
+If `uv` is not found right after installing it, open a new PowerShell window. To update later,
+run `git pull && uv sync --no-dev` in the same folder.
+
+### Self-test
+
+Run it before adding the server to Claude Code, or with `computer` turned off in `/mcp`: it
+refuses to start while a server controls the computer. Its messages are in Russian.
+
+1. Copy any word in Notepad, then close Notepad. While Notepad is open, the `focus` and
+   `launch` checks are skipped. If the clipboard holds formatted content (from Word, Excel or a
+   browser), the clipboard check is skipped so that content is not spoiled.
+2. In the install folder, run `uv run cua-mcp selftest`.
+3. Press Enter and keep your hands off the mouse and keyboard for about a minute. An orange
+   frame, a test window and Notepad appear and close by themselves.
+4. At the end it asks you to press **Ctrl+Alt+Esc** within 15 s. This checks the stop hotkey.
+5. The last line reads "N из M проверок прошли; пришлите папку …". Zip that folder
+   (`cua-selftest-<date>-<time>`) and send it.
+
+The report holds the Windows version, language, monitors with their scale, and pictures of the
+test window only. It holds no clipboard text and none of your window titles, and your home
+folder and user name are masked. Whole monitors are saved only with `--full-screens`. Your
+clipboard text is put back afterwards, but the test line stays in clipboard history (Win+V) if
+that is turned on.
+
+### Add it to Claude Code
+
+```powershell
+claude mcp add --scope user computer -- "C:\Tools\computer-universal-access\.venv\Scripts\cua-mcp.exe"
+```
+
+Start a new session and ask Claude to run `check_setup`. Every line should read `granted`.
+
+How it differs from the Mac:
+
+- **The stop hotkey is Ctrl+Alt+Esc.** The tray icon has the same menu as the Mac's menu bar
+  icon; Windows may hide it behind the ^ arrow of the tray.
+- **Some windows cannot get input.** Windows does not let an ordinary app send input to apps
+  that run as administrator, to the lock screen or to UAC prompts. Such actions fail with
+  "Not done", and a UAC prompt is reported like a locked screen.
+- **`list_windows` shows the program's file name** in brackets where it differs from the app
+  name, for example "Блокнот (notepad)". A `target` takes either.
+- **Keys and gestures:** `cmd` is the Windows key. Pinch works as Ctrl+wheel zoom; rotate,
+  swipe and smart zoom are not available.
+
+Hand-back takes the same hooks as on the Mac, with the Windows path. Claude Code runs hook
+commands in Git Bash, so use forward slashes:
+`"command": "C:/Tools/computer-universal-access/.venv/Scripts/cua-mcp.exe hand-back || true"`.
+Without Git Bash it runs them in PowerShell, where `|| true` may fail.
+
+### What to try
+
+Use it in your normal work and note what goes wrong. These matter most, because the runner has
+none of them:
+
+- [ ] **Browser:** open a site, find a field, type Russian text and an emoji, scroll, click a
+      link.
+- [ ] **Explorer:** open a folder, select a file, open its context menu with a right click.
+- [ ] **Office or another app you use:** type text, press a ribbon button, open a menu.
+- [ ] **Reading the UI:** ask for `ui_tree` on a long web page and on a folder with hundreds of
+      files. Note how many seconds it takes.
+- [ ] **Two monitors with different scales** (for example 100 % and 150 %), best with one left
+      of or above the main one: a screenshot of each monitor and a click in a corner of the
+      second.
+- [ ] **Store apps:** Calculator, Settings.
+- [ ] **An administrator window:** open Task Manager and ask Claude to press a button in it.
+      Expected: "Not done: … runs as administrator …" and nothing reaches the window. If Claude
+      Code itself runs as administrator, there is no refusal, and that is correct.
+- [ ] **Lock screen** (Win+L) or a UAC prompt: Claude should say the screen is asleep or
+      locked and do nothing.
+- [ ] **Stop:** press Ctrl+Alt+Esc while Claude acts. Actions stop at once; the tray menu's
+      "Продолжить" brings them back.
+- [ ] **Indicator:** an orange frame shows around the screen while Claude acts and is missing
+      from its screenshots; the tray icon changes.
+- [ ] **Stuck keys:** close Claude Code in the middle of an action. After the next start, no
+      Ctrl, Shift or mouse button stays down.
+
+### What to send back
+
+- The zipped self-test folder.
+- The action log, `%LOCALAPPDATA%\computer-universal-access\logs\actions.log`. Typed text, the
+  clipboard and what was read off the screen are never written to it, but it names the apps
+  and windows that got input, so look through it first.
+- Notes on the list above: what you did, what you expected, what happened, with a screenshot if
+  you can.
+- Your monitors and their scale, the Windows version (`winver`) and the system language.
+
+To remove it: `claude mcp remove --scope user computer`, then delete the folder and any hooks
+you added.
+
 ## Known limitations
 
-- **macOS only** for now.
+- **Windows** is in testing (see [Windows (in testing)](#windows-in-testing)).
 - **One controlling session at a time** (see [Using it](#using-it)). A waiting session does not
   take over by itself yet.
 - **Garbled typing in fields with autocomplete.** Typing into some fields (for example the
