@@ -244,9 +244,7 @@ def launch_app(name: str) -> None:
     Up to 10 s for the program to start (to wait for input), then up to 3 s for the window, as on
     the Mac. An app opened through the shell has no process to wait on: it gets the 10 s for its
     window, or 3 s if a window of a program with its name is open already (that program took
-    the request). A window that was not there before the launch is the one; with no new window,
-    at the end, one of the process started or of a program with the name that was open already
-    (a program that brings its open window back instead of opening one)."""
+    the request). Which window is the program's, _launched_window says."""
     kind, target = resolve(name, find_exe, start_menu_shortcuts, start_apps)
     if kind == "store":
         file, parameters = _system_file("explorer.exe"), rf"shell:AppsFolder\{target}"
@@ -269,7 +267,8 @@ def launch_app(name: str) -> None:
                 window_deadline = min(deadline, time.monotonic() + WINDOW_WAIT_S)
         finally:
             api.kernel32.CloseHandle(handle)
-    found = _launched_window(pid, names, {w.id for w in before}, window_deadline)
+    found = _launched_window(pid, names, {w.id for w in before}, window_deadline,
+                             any_new=kind == "store")
     if found is None:
         if not started:
             raise BackendError(f"{name} did not start within {LAUNCH_TIMEOUT_S:.0f} s.")
@@ -278,16 +277,23 @@ def launch_app(name: str) -> None:
         windows.focus_window(found.id)
 
 
-def _launched_window(pid: int | None, names: list[str], seen: set[str],
-                     deadline: float) -> WindowInfo | None:
-    """The first window not in `seen`, one of the process or with the name before another (a
-    Store app's process may have a name other than its Start menu name); at the deadline, one
-    of the process or with the name that was there before; None if there is none."""
+def _launched_window(pid: int | None, names: list[str], seen: set[str], deadline: float,
+                     any_new: bool) -> WindowInfo | None:
+    """The launched program's window: a window not in `seen` (new since the launch) of the
+    process or with the name, as soon as there is one; with any_new (an app opened through the
+    shell: no process, and its process may be named otherwise than its Start menu name), any
+    new window as soon as there is one. At the deadline, a window of the process or with the name
+    that was open already (a program that brings its open window back instead of opening one).
+    Else None: a new window of another program is never taken for it (another app's dialog
+    must not come forward, nor get the key focus_window may press)."""
     while True:
         listed = windows.list_windows()
         new = [w for w in listed if w.id not in seen]
-        if new:
-            return next((w for w in new if _is_window_of(w, pid, names)), new[0])
+        found = next((w for w in new if _is_window_of(w, pid, names)), None)
+        if found is None and any_new and new:
+            found = new[0]
+        if found is not None:
+            return found
         if time.monotonic() >= deadline:
             return next((w for w in listed if _is_window_of(w, pid, names)), None)
         time.sleep(_POLL_S)

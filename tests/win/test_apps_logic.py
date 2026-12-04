@@ -546,6 +546,34 @@ def test_a_new_window_of_the_program_comes_before_another_new_window(shell, cloc
     assert shell.focused == ["49"]
 
 
+def test_another_programs_new_window_does_not_end_the_wait(shell, clock):
+    # another app's dialog opens while Notepad's window is still on its way
+    shell.windows = [(clock.now + 0.6, window(999, exe="outlook", app="Outlook", hwnd=0x30)),
+                     (clock.now + 2.0, window(4321, hwnd=0x31))]
+    start = clock.now
+    apps.launch_app("notepad")
+    assert clock.now == pytest.approx(start + 2.0, abs=0.11)
+    assert shell.focused == ["49"]
+
+
+def test_another_programs_new_window_alone_never_comes_forward(shell, clock):
+    shell.windows = [(clock.now + 1.0, window(999, exe="outlook", app="Outlook", hwnd=0x30))]
+    start = clock.now
+    apps.launch_app("notepad")
+    assert clock.now == pytest.approx(start + 0.5 + 3.0, abs=0.11)  # the whole window wait
+    assert shell.focused == []
+
+
+def test_at_the_end_the_programs_open_window_comes_before_another_programs_new_one(shell,
+                                                                                   clock):
+    shell.windows = [(0, window(2222, hwnd=0x20)),
+                     (clock.now + 1.0, window(999, exe="outlook", app="Outlook", hwnd=0x30))]
+    start = clock.now
+    apps.launch_app("notepad")
+    assert clock.now == pytest.approx(start + 0.5 + 3.0, abs=0.11)
+    assert shell.focused == ["32"]
+
+
 def test_a_window_that_cannot_come_forward_does_not_fail_the_launch(shell, clock):
     shell.windows = [(clock.now + 1.0, window(4321, hwnd=0x10))]
     shell.focus_fails = True  # it closed at once
