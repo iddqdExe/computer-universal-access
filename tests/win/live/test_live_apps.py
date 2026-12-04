@@ -83,3 +83,30 @@ def test_front_app_pid_is_target(backend, target):
 def test_host_app_pid_does_not_fail(backend):  # reads only: no input is sent
     host = backend.host_app_pid()
     assert host is None or host in procs.parent_pids(), host
+
+
+def test_probe_apps_on_the_runner(backend):  # temporary: what the runner has; reads only
+    from cua.win import apps, windows
+
+    parents = procs.parent_pids()
+    with_window = {w.pid for w in backend.list_windows()}
+    raw = procs.parent_chain(os.getpid(), parents)
+    info = {
+        "host": backend.host_app_pid(),
+        "shell": windows.shell_pid(),
+        "chain": [(pid, procs.process_names(pid)[1], procs.started_at(pid), pid in with_window)
+                  for pid in raw],
+        "walked": procs.parent_chain(os.getpid(), parents, procs.started_at),
+        "exe": apps.find_exe("notepad"),
+        "shortcut": str(apps.find_shortcut("Notepad", apps.start_menu_dirs())),
+        "dirs": [str(d) for d in apps.start_menu_dirs()],
+    }
+    start = time.monotonic()
+    try:
+        listed = apps.start_apps()
+        info["start_apps"] = (len(listed), listed[:6],
+                              apps.match_name("notepad", [n for n, _ in listed]))
+    except OSError as exc:
+        info["start_apps"] = repr(exc)
+    info["start_apps_s"] = round(time.monotonic() - start, 2)
+    pytest.fail(f"probe: {info}")
