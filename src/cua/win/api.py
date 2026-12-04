@@ -28,6 +28,7 @@ WORD = ctypes.c_uint16
 DWORD = ctypes.c_uint32
 LONG = ctypes.c_int32
 HRESULT = LONG
+ULONG = ctypes.c_uint32
 ULONG_PTR = ctypes.c_size_t
 LONG_PTR = ctypes.c_ssize_t
 WPARAM = ULONG_PTR
@@ -179,6 +180,19 @@ class WNDCLASSEXW(Structure):
                 ("lpszMenuName", LPCWSTR), ("lpszClassName", LPCWSTR), ("hIconSm", HICON)]
 
 
+class _REASON_DETAILED(Structure):
+    _fields_ = [("LocalizedReasonModule", HMODULE), ("LocalizedReasonId", ULONG),
+                ("ReasonStringCount", ULONG), ("ReasonStrings", LPVOID)]
+
+
+class _REASON_UNION(Union):
+    _fields_ = [("Detailed", _REASON_DETAILED), ("SimpleReasonString", LPCWSTR)]
+
+
+class REASON_CONTEXT(Structure):
+    _fields_ = [("Version", ULONG), ("Flags", DWORD), ("Reason", _REASON_UNION)]
+
+
 # DLL -> function -> (restype, *argtypes). A DLL listed here loads on first use of api.<dll>.
 _PROTOTYPES: dict[str, dict[str, tuple[Any, ...]]] = {
     "user32": {
@@ -246,6 +260,12 @@ _PROTOTYPES: dict[str, dict[str, tuple[Any, ...]]] = {
         "OpenInputDesktop": (HDESK, DWORD, BOOL, DWORD),
         "GetUserObjectInformationW": (BOOL, HANDLE, INT, LPVOID, DWORD, POINTER(DWORD)),
         "CloseDesktop": (BOOL, HDESK),
+        "OpenClipboard": (BOOL, HWND),
+        "CloseClipboard": (BOOL,),
+        "EmptyClipboard": (BOOL,),
+        "GetClipboardData": (HANDLE, UINT),
+        "SetClipboardData": (HANDLE, UINT, HANDLE),
+        "IsClipboardFormatAvailable": (BOOL, UINT),
     },
     "gdi32": {
         "CreateSolidBrush": (HBRUSH, COLORREF),
@@ -266,6 +286,15 @@ _PROTOTYPES: dict[str, dict[str, tuple[Any, ...]]] = {
         "GetCurrentThreadId": (DWORD,),
         "OpenProcess": (HANDLE, DWORD, BOOL, DWORD),
         "CloseHandle": (BOOL, HANDLE),
+        "GlobalAlloc": (HANDLE, UINT, ctypes.c_size_t),
+        "GlobalLock": (LPVOID, HANDLE),
+        "GlobalUnlock": (BOOL, HANDLE),
+        "GlobalFree": (HANDLE, HANDLE),
+        "GlobalSize": (ctypes.c_size_t, HANDLE),
+        "PowerCreateRequest": (HANDLE, POINTER(REASON_CONTEXT)),
+        "PowerSetRequest": (BOOL, HANDLE, INT),
+        "PowerClearRequest": (BOOL, HANDLE, INT),
+        "SetThreadExecutionState": (DWORD, DWORD),
         "GetProcessTimes": (BOOL, HANDLE, POINTER(FILETIME), POINTER(FILETIME),
                             POINTER(FILETIME), POINTER(FILETIME)),
         "QueryFullProcessImageNameW": (BOOL, HANDLE, DWORD, LPCWSTR, POINTER(DWORD)),

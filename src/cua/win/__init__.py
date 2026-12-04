@@ -9,10 +9,11 @@ from PIL import Image
 from ..core.backend import AppWindow, WindowInfo
 from ..core.geometry import Display
 from . import capture as _capture
+from . import clipboard, dpi, integrity
 from . import displays as _displays
-from . import dpi, integrity
 from . import windows as _windows
 from .input import Input
+from .power import SleepBlocker
 
 
 class WinBackend:
@@ -28,6 +29,7 @@ class WinBackend:
         self.key = self._input.key
         self.type_unicode = self._input.type_unicode
         self.scroll = self._input.scroll
+        self.keep_awake = SleepBlocker().set
 
     def displays(self) -> list[Display]:
         return _displays.list_displays()
@@ -49,6 +51,12 @@ class WinBackend:
 
     def focus_window(self, window_id: str) -> None:
         _windows.focus_window(window_id)
+
+    def clipboard_get(self) -> str:
+        return clipboard.get()
+
+    def clipboard_set(self, text: str) -> None:
+        clipboard.set(text)
 
     def input_blocked(self, r: AppWindow | None) -> str | None:
         """Input goes nowhere while the secure desktop has it (whatever the receiver), and
