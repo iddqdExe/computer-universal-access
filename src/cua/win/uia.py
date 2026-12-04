@@ -1,0 +1,382 @@
+"""UI Automation tree of the active window or app, with short-lived element ids.
+
+walk is the walk of cua.macos.ax over plain Nodes: depth first, ids e1, e2, ... in that order
+until the next walk, the same limits, an element hidden when it is off screen or its centre lies
+outside its window or a scrolling container, and the same error once the app has kept a walk
+waiting. It needs no UI Automation, so it is tested on any OS. UIATree reads the Nodes through
+UI Automation with comtypes, which only Windows has; it is imported on first use.
+
+COM: the server calls the backend from worker threads, and every thread that uses UI Automation
+enters COM's multithreaded apartment (MTA) first, once. Objects made on one MTA thread work on
+every other, so a tree read on one thread is pressed from another, and the MTA is kept for the
+life of the process, also while no thread is in it. Elements are held only in the map of the
+latest tree and released when the next tree replaces it.
+"""
+
+from __future__ import annotations
+
+import sys
+import threading
+import time
+from collections.abc import Callable
+from ctypes import byref
+from dataclasses import dataclass
+from typing import Any, Literal
+
+from ..core.backend import AppWindow, BackendError, UIElement, Unsupported, WindowInfo
+from ..core.geometry import Rect
+from . import api, windows
+
+if sys.platform == "win32":
+    from _ctypes import COMError
+else:
+
+    class COMError(Exception):
+        """Stands in for _ctypes.COMError, which only Windows has; nothing raises it here."""
+
+        hresult = 0
+
+
+# comtypes initialises COM on the thread that first imports it, in the apartment this names:
+# the MTA (COINIT_MULTITHREADED), which that thread is already in. Set before that import.
+sys.coinit_flags = 0  # type: ignore[attr-defined]
+
+ROLE_NAMES: dict[int, str] = {
+    50000: "Button", 50001: "Calendar", 50002: "CheckBox", 50003: "ComboBox", 50004: "Edit",
+    50005: "Hyperlink", 50006: "Image", 50007: "ListItem", 50008: "List", 50009: "Menu",
+    50010: "MenuBar", 50011: "MenuItem", 50012: "ProgressBar", 50013: "RadioButton",
+    50014: "ScrollBar", 50015: "Slider", 50016: "Spinner", 50017: "StatusBar", 50018: "Tab",
+    50019: "TabItem", 50020: "Text", 50021: "ToolBar", 50022: "ToolTip", 50023: "Tree",
+    50024: "TreeItem", 50025: "Custom", 50026: "Group", 50027: "Thumb", 50028: "DataGrid",
+    50029: "DataItem", 50030: "Document", 50031: "SplitButton", 50032: "Window", 50033: "Pane",
+    50034: "Header", 50035: "HeaderItem", 50036: "Table", 50037: "TitleBar", 50038: "Separator",
+    50039: "SemanticZoom", 50040: "AppBar",
+}  # ControlType id -> its name without the UIA_ prefix and ControlTypeId suffix
+UNKNOWN_ROLE = "Control"
+INTERACTIVE = frozenset({
+    "Button", "CheckBox", "ComboBox", "Edit", "Hyperlink", "ListItem", "MenuItem", "RadioButton",
+    "Slider", "Spinner", "SplitButton", "TabItem", "TreeItem", "Document",
+})
+# content outside them is not shown
+CLIPPING = frozenset({"Window", "Pane", "List", "Tree", "DataGrid", "Document"})
+MAX_DEPTH = 30
+MAX_VISITED = 5000  # web views can hold huge trees; stop walking after this many nodes
+VALUE_LIMIT = 80
+UNKNOWN_ID = "Unknown element id; call ui_tree again."
+GONE = "{id} is no longer there; call ui_tree again."
+NO_FRONT = "No window is active now; wait a moment and try again, or call focus_window."
+# How long one request waits for an app to answer: UI Automation's connection and transaction
+# timeouts, as long as macOS's Accessibility timeout.
+UIA_TIMEOUT_MS = 1500
+# A walk gives up at its second unanswered request (about 3 s), even when each one ends a
+# little before the timeout.
+STALL_LIMIT_S = UIA_TIMEOUT_MS / 1000 * 1.5
+NOT_ANSWERING = ("{app} is not answering Accessibility requests (it may be busy or hung); "
+                 "wait a moment and try again, or take a screenshot.")
+
+COINIT_MULTITHREADED = 0
+UIA_E_ELEMENTNOTAVAILABLE = 0x80040201
+UIA_E_TIMEOUT = 0x80131505
+TREE_SCOPE_ELEMENT = 1
+VALUE = 30045  # UIA_ValueValuePropertyId
+# Name, ControlType, ValueValue, IsEnabled, HasKeyboardFocus, BoundingRectangle, IsOffscreen
+NODE_PROPERTIES = (30005, 30003, VALUE, 30010, 30008, 30001, 30022)
+DEFAULT_ACTION = 30100  # UIA_LegacyIAccessibleDefaultActionPropertyId
+INVOKE, TOGGLE, SELECTION_ITEM, EXPAND_COLLAPSE, LEGACY = 10000, 10015, 10010, 10005, 10018
+# (pattern, the property that says the element has it, its interface, the method that presses)
+# in the order a press tries them
+PRESSES = (
+    (INVOKE, 30031, "IUIAutomationInvokePattern", "Invoke"),
+    (TOGGLE, 30041, "IUIAutomationTogglePattern", "Toggle"),
+    (SELECTION_ITEM, 30036, "IUIAutomationSelectionItemPattern", "Select"),
+    (EXPAND_COLLAPSE, 30028, "IUIAutomationExpandCollapsePattern", "Expand"),
+    (LEGACY, 30090, "IUIAutomationLegacyIAccessiblePattern", "DoDefaultAction"),
+)
+
+
+@dataclass
+class Node:
+    """An element as walk sees it; bounds None: it has no place on screen."""
+
+    role: str
+    name: str
+    value: str
+    enabled: bool
+    focused: bool
+    bounds: Rect | None
+    offscreen: bool
+    children: list[object]
+
+
+def role_name(control_type: int) -> str:
+    return ROLE_NAMES.get(control_type, UNKNOWN_ROLE)
+
+
+def rect_bounds(left: int, top: int, right: int, bottom: int) -> Rect | None:
+    """The rectangle in screen pixels; None for an empty one, which UI Automation gives an
+    element that has no place on screen."""
+    if right <= left or bottom <= top:
+        return None
+    return Rect(float(left), float(top), float(right - left), float(bottom - top))
+
+
+def _text(value: str) -> str:
+    """On one line and at most VALUE_LIMIT characters long."""
+    text = " ".join(value.splitlines())
+    return text if len(text) <= VALUE_LIMIT else text[: VALUE_LIMIT - 1] + "…"
+
+
+def walk(
+    roots: list[object],
+    read: Callable[[object], Node | None],
+    interactive_only: bool,
+    max_elements: int,
+    app: str = "The app",
+) -> tuple[list[UIElement], dict[str, object]]:
+    """Depth first from each root in turn: the elements listed, with ids e1, e2, ... in that
+    order, and the element each id stands for. read gives an element's Node, None when its app
+    did not answer in time; once such requests have taken STALL_LIMIT_S, BackendError
+    NOT_ANSWERING names app."""
+    out: list[UIElement] = []
+    elements: dict[str, object] = {}
+    # Each entry carries the area its element can be seen in (None: unknown, so visible).
+    stack: list[tuple[object, int, Rect | None]] = [(root, 0, None) for root in reversed(roots)]
+    visited = 0
+    stalled = 0.0  # seconds spent on requests the app did not answer
+    while stack and len(out) < max_elements and visited < MAX_VISITED:
+        element, depth, clip = stack.pop()
+        visited += 1
+        asked = time.monotonic()
+        node = read(element)
+        if node is None:
+            stalled += time.monotonic() - asked
+            if stalled >= STALL_LIMIT_S:
+                raise BackendError(NOT_ANSWERING.format(app=app))
+            continue
+        bounds = node.bounds
+        hidden = node.offscreen or (
+            bounds is not None and clip is not None
+            and not clip.contains(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2))
+        if bounds is not None and node.role in CLIPPING:
+            clip = bounds if clip is None else clip.intersection(bounds)
+        if bounds is not None and (not interactive_only or node.role in INTERACTIVE):
+            eid = f"e{len(out) + 1}"
+            elements[eid] = element
+            out.append(UIElement(
+                id=eid,
+                role=node.role,
+                name=_text(node.name),
+                value=_text(node.value),
+                enabled=node.enabled,
+                focused=node.focused,
+                bounds=bounds,
+                hidden=hidden,
+            ))
+        if depth < MAX_DEPTH and node.children:
+            stack.extend((child, depth + 1, clip) for child in reversed(node.children))
+    return out, elements
+
+
+def press_with(cached: Callable[[int], object]) -> tuple[int, str, str] | None:
+    """(pattern, interface, method) of the first pattern in PRESSES the element has, by its
+    cached properties; LegacyIAccessible only when it names a default action. None: no press."""
+    for pattern, available, interface, method in PRESSES:
+        if cached(available) is not True:
+            continue
+        if pattern == LEGACY:
+            action = cached(DEFAULT_ACTION)  # not a str when the element has none
+            if not isinstance(action, str) or not action:
+                continue
+        return pattern, interface, method
+    return None
+
+
+def root_windows(
+    scope: Literal["window", "app"], front: AppWindow, listed: list[WindowInfo]
+) -> list[int]:
+    """Handles of the windows a walk starts at: the active window; or every ordinary window of
+    its app (listed: list_windows, front to back), and the active window if it is none of them
+    (a topmost one)."""
+    if scope == "window":
+        if front.window is None:
+            raise BackendError(f"{front.app} has no active window readable through UI "
+                               "Automation; try scope='app'.")
+        return [int(front.window.id)]
+    ids = [w.id for w in listed if w.pid == front.pid]
+    if front.window is not None and front.window.id not in ids:
+        ids.insert(0, front.window.id)
+    return [int(i) for i in ids]
+
+
+def failure(hresult: int, element_id: str, app: str,
+            action: Literal["press", "focus"]) -> BackendError:
+    """The error for the agent when a COM call on an element failed with hresult."""
+    code = hresult & 0xFFFFFFFF
+    if code == UIA_E_ELEMENTNOTAVAILABLE:
+        return BackendError(GONE.format(id=element_id))
+    if action == "focus":
+        if code == UIA_E_TIMEOUT:
+            return BackendError(NOT_ANSWERING.format(app=app))
+        return BackendError(f"Could not focus {element_id} (UI Automation error 0x{code:08X}).")
+    if code == UIA_E_TIMEOUT:  # also while a dialog the press opened holds the answer back
+        return BackendError(
+            f"{app} did not answer the press of {element_id} in time (it may be busy, hung or "
+            "showing a dialog the press opened); it may still have worked. Take a screenshot to "
+            "check.")
+    return BackendError(f"Pressing {element_id} reported UI Automation error 0x{code:08X}; it may "
+                        "still have worked. Take a screenshot to check.")
+
+
+_thread = threading.local()
+
+
+def enter_mta() -> None:
+    """Put this thread in COM's multithreaded apartment, once per thread; it stays there."""
+    if getattr(_thread, "in_mta", False):
+        return
+    hr = api.ole32.CoInitializeEx(None, COINIT_MULTITHREADED)
+    if hr < 0:  # RPC_E_CHANGED_MODE: the thread is in a single-threaded apartment
+        raise BackendError(
+            f"UI Automation cannot be used on this thread (COM error 0x{hr & 0xFFFFFFFF:08X}).")
+    _thread.in_mta = True
+
+
+class _Client:
+    """UI Automation's objects, made on a thread in the MTA and used from any thread in it."""
+
+    def __init__(self) -> None:
+        try:
+            import comtypes.client
+
+            cookie = api.HANDLE()  # never given back: the MTA stays while no thread is in it
+            hr = api.ole32.CoIncrementMTAUsage(byref(cookie))
+            if hr < 0:
+                raise BackendError(f"CoIncrementMTAUsage failed: COM error 0x{hr & 0xFFFFFFFF:08X}")
+            module = comtypes.client.GetModule("UIAutomationCore.dll")
+            automation = comtypes.client.CreateObject(module.CUIAutomation8,
+                                                      interface=module.IUIAutomation2)
+            automation.ConnectionTimeout = UIA_TIMEOUT_MS
+            automation.TransactionTimeout = UIA_TIMEOUT_MS
+        except (ImportError, OSError, COMError, BackendError) as exc:
+            raise BackendError(f"UI Automation is not available: {exc}") from None
+        self._module = module
+        self._automation = automation
+        self._walker = automation.ControlViewWalker
+        self._nodes = self._request(NODE_PROPERTIES)
+        self._presses = self._request(
+            [available for _, available, _, _ in PRESSES] + [DEFAULT_ACTION])
+
+    def _request(self, properties: list[int] | tuple[int, ...]) -> Any:
+        """A cache request: these properties of the element alone, fetched with it in one call."""
+        request = self._automation.CreateCacheRequest()
+        request.TreeScope = TREE_SCOPE_ELEMENT
+        for p in properties:
+            request.AddProperty(p)
+        return request
+
+    def roots(self, hwnds: list[int], app: str) -> list[Any]:
+        """The windows' elements; a window that has closed meanwhile is left out."""
+        found = []
+        for hwnd in hwnds:
+            try:
+                found.append(self._automation.ElementFromHandleBuildCache(hwnd, self._nodes))
+            except COMError as exc:
+                if exc.hresult & 0xFFFFFFFF == UIA_E_TIMEOUT:
+                    raise BackendError(NOT_ANSWERING.format(app=app)) from None
+        return found
+
+    def node(self, element: Any) -> Node | None:
+        """The element's cached properties and its children, each fetched with its own; None if
+        its app did not answer."""
+        children: list[object] = []
+        try:
+            child = self._walker.GetFirstChildElementBuildCache(element, self._nodes)
+            while child and len(children) < MAX_VISITED:
+                children.append(child)
+                child = self._walker.GetNextSiblingElementBuildCache(child, self._nodes)
+        except COMError as exc:
+            if exc.hresult & 0xFFFFFFFF == UIA_E_TIMEOUT:
+                return None
+            # otherwise it has gone or its provider failed: the children found so far
+        r = element.CachedBoundingRectangle
+        value = element.GetCachedPropertyValue(VALUE)  # not a str when it has no value
+        return Node(
+            role=role_name(element.CachedControlType),
+            name=element.CachedName or "",
+            value=value if isinstance(value, str) else "",
+            enabled=bool(element.CachedIsEnabled),
+            focused=bool(element.CachedHasKeyboardFocus),
+            bounds=rect_bounds(r.left, r.top, r.right, r.bottom),
+            offscreen=bool(element.CachedIsOffscreen),
+            children=children,
+        )
+
+    def press(self, element: Any) -> bool:
+        """Press with the first pattern in PRESSES the element has; False if it has none."""
+        cached = element.BuildUpdatedCache(self._presses)
+        choice = press_with(cached.GetCachedPropertyValue)
+        if choice is None:
+            return False
+        pattern, interface, method = choice
+        unknown = cached.GetCurrentPattern(pattern)
+        if not unknown:  # the element dropped the pattern a moment ago
+            return False
+        getattr(unknown.QueryInterface(getattr(self._module, interface)), method)()
+        return True
+
+
+class UIATree:
+    """Walks the active window or app; ids e1, e2, ... are valid until the next walk."""
+
+    def __init__(self) -> None:
+        self._elements: dict[str, object] = {}
+        self._app = ""
+        self._lock = threading.Lock()
+        self._uia: _Client | None = None  # made on first use
+
+    def _client(self) -> _Client:
+        enter_mta()
+        with self._lock:
+            if self._uia is None:
+                self._uia = _Client()
+            return self._uia
+
+    def tree(
+        self, scope: Literal["window", "app"], interactive_only: bool, max_elements: int
+    ) -> list[UIElement]:
+        uia = self._client()
+        front = windows.front_window()
+        if front is None:
+            raise BackendError(NO_FRONT)
+        listed = windows.list_windows() if scope == "app" else []
+        roots = uia.roots(root_windows(scope, front, listed), front.app)
+        out, elements = walk(roots, uia.node, interactive_only, max_elements, app=front.app)
+        with self._lock:
+            self._elements, self._app = elements, front.app
+        return out
+
+    def _element(self, element_id: str) -> tuple[Any, str]:
+        """The element of the latest tree and the app it belongs to."""
+        with self._lock:
+            element, app = self._elements.get(element_id), self._app
+        if element is None:
+            raise BackendError(UNKNOWN_ID)
+        return element, app
+
+    def press(self, element_id: str) -> None:
+        element, app = self._element(element_id)
+        uia = self._client()
+        try:
+            pressed = uia.press(element)
+        except COMError as exc:
+            raise failure(exc.hresult, element_id, app, "press") from None
+        if not pressed:
+            raise Unsupported(f"{element_id} cannot be pressed through UI Automation.")
+
+    def focus(self, element_id: str) -> None:
+        element, app = self._element(element_id)
+        enter_mta()
+        try:
+            element.SetFocus()
+        except COMError as exc:
+            raise failure(exc.hresult, element_id, app, "focus") from None

@@ -320,6 +320,10 @@ _PROTOTYPES: dict[str, dict[str, tuple[Any, ...]]] = {
         "GetFileVersionInfoW": (BOOL, LPCWSTR, DWORD, DWORD, LPVOID),
         "VerQueryValueW": (BOOL, LPVOID, LPCWSTR, POINTER(LPVOID), POINTER(UINT)),
     },
+    "ole32": {
+        "CoInitializeEx": (HRESULT, LPVOID, DWORD),
+        "CoIncrementMTAUsage": (HRESULT, POINTER(HANDLE)),  # its cookie is a handle
+    },
 }
 
 

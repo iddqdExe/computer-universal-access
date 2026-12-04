@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from functools import cached_property
+from typing import Literal
 
 from PIL import Image
 
-from ..core.backend import AppWindow, WindowInfo
+from ..core.backend import AppWindow, UIElement, WindowInfo
 from ..core.geometry import Display
 from . import capture as _capture
 from . import clipboard, dpi, integrity
@@ -14,6 +15,7 @@ from . import displays as _displays
 from . import windows as _windows
 from .input import Input
 from .power import SleepBlocker
+from .uia import UIATree
 
 
 class WinBackend:
@@ -23,6 +25,7 @@ class WinBackend:
     def __init__(self) -> None:
         dpi.enable()  # before any other call, so that every coordinate is a physical pixel
         self._input = Input()
+        self._ui = UIATree()
         self.mouse_move = self._input.mouse_move
         self.mouse_button = self._input.mouse_button
         self.mouse_move_relative = self._input.mouse_move_relative
@@ -57,6 +60,17 @@ class WinBackend:
 
     def clipboard_set(self, text: str) -> None:
         clipboard.set(text)
+
+    def ui_tree(
+        self, scope: Literal["window", "app"], interactive_only: bool, max_elements: int
+    ) -> list[UIElement]:
+        return self._ui.tree(scope, interactive_only, max_elements)
+
+    def ui_press(self, element_id: str) -> None:
+        self._ui.press(element_id)
+
+    def ui_focus(self, element_id: str) -> None:
+        self._ui.focus(element_id)
 
     def input_blocked(self, r: AppWindow | None) -> str | None:
         """Input goes nowhere while the secure desktop has it (whatever the receiver), and
