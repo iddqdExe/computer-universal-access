@@ -1,0 +1,16 @@
+name: windows
+
+on:
+  push:
+    branches: [feat/windows-backend]
+  workflow_dispatch:
+
+jobs:
+  unit:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
+      - run: uv sync
+      - run: uv run --with pytest-github-actions-annotate-failures pytest
+      - run: uv run ruff check src tests

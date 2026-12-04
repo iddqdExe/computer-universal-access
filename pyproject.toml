@@ -1,7 +1,7 @@
 [project]
 name = "computer-universal-access"
 version = "0.1.0"
-description = "MCP server that gives Claude Code computer-use style control of macOS"
+description = "MCP server that gives Claude Code computer-use style control of macOS and Windows"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -13,6 +13,7 @@ dependencies = [
     "pyobjc-framework-ScreenCaptureKit>=13.1; sys_platform == 'darwin'",
     "pyobjc-framework-ApplicationServices>=13.1; sys_platform == 'darwin'",
     "pyobjc-framework-Cocoa>=13.1; sys_platform == 'darwin'",
+    "comtypes>=1.4; sys_platform == 'win32'",
     "pydantic>=2.12,<3",
 ]
 

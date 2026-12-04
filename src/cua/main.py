@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import signal
+import sys
 import tempfile
 import threading
 from collections.abc import Callable
@@ -107,7 +108,8 @@ def main() -> None:
         # The sleep hold ends with the process; taking its lock here could deadlock.
         os._exit(0)
 
-    watch_sigterm(on_term)
+    if sys.platform != "win32":  # Windows sends no SIGTERM; the server ends when stdin closes
+        watch_sigterm(on_term)
     try:
         if backend.platform == "darwin" and not observer:  # a viewer needs no icon or hotkey
             _run_with_appkit(server, rt, settings)

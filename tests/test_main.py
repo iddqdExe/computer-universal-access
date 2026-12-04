@@ -84,3 +84,12 @@ def test_sigterm_leaves_the_sleep_hold_to_the_os(monkeypatch, tmp_path):
     with pytest.raises(Exited):
         entry.main()
     assert holds_at_exit == [[True]]
+
+
+def test_main_does_not_watch_sigterm_on_windows(monkeypatch, started):
+    """Windows never sends SIGTERM; the server ends when stdin closes."""
+    watched: list = []
+    monkeypatch.setattr(entry, "watch_sigterm", watched.append)
+    monkeypatch.setattr(entry, "sys", SimpleNamespace(platform="win32"))
+    started(controls=False)
+    assert watched == []

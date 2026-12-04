@@ -7,7 +7,12 @@ import threading
 import time
 from pathlib import Path
 
-SCRIPT = Path(sys.executable).parent / "cua-mcp"
+SCRIPT = Path(sys.executable).parent / ("cua-mcp.exe" if sys.platform == "win32" else "cua-mcp")
+
+
+def tmp_env(path):
+    """Where tempfile looks: TMPDIR on macOS, TEMP and TMP on Windows."""
+    return {"TMPDIR": str(path), "TEMP": str(path), "TMP": str(path)}
 
 
 def send(p, msg):
@@ -40,7 +45,7 @@ def test_stdio_smoke(tmp_path):
     trace = tmp_path / "trace"
     env = {**os.environ, "CUA_BACKEND": "fake", "CUA_FAKE_TRACE": str(trace),
            "CUA_LOG_DIR": str(tmp_path), "CUA_SETTLE_MS": "0",
-           "TMPDIR": str(tmp_path)}  # own instance lock: a real server may be running
+           **tmp_env(tmp_path)}  # own instance lock: a real server may be running
     p = subprocess.Popen([str(SCRIPT)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                          stderr=subprocess.PIPE, env=env)
     q = reader(p)
@@ -79,7 +84,7 @@ def _initialize(p, q):
 
 def test_second_instance_is_observer(tmp_path):
     env = {**os.environ, "CUA_BACKEND": "fake", "CUA_LOG_DIR": str(tmp_path),
-           "TMPDIR": str(tmp_path)}
+           **tmp_env(tmp_path)}
     procs = []
     try:
         first = subprocess.Popen([str(SCRIPT)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -104,7 +109,7 @@ def test_second_instance_is_observer(tmp_path):
 def _start_fake_server(tmp_path, **extra_env):
     trace = tmp_path / "trace"
     env = {**os.environ, "CUA_BACKEND": "fake", "CUA_FAKE_TRACE": str(trace),
-           "CUA_LOG_DIR": str(tmp_path), "CUA_SETTLE_MS": "0", "TMPDIR": str(tmp_path),
+           "CUA_LOG_DIR": str(tmp_path), "CUA_SETTLE_MS": "0", **tmp_env(tmp_path),
            **extra_env}
     p = subprocess.Popen([str(SCRIPT)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                          stderr=subprocess.PIPE, env=env)
@@ -163,7 +168,7 @@ def test_a_cancelled_call_stops_at_once_and_the_next_call_works(tmp_path):
 
 
 def _hand_back(tmp_path, stdin: bytes, **extra_env):
-    env = {**os.environ, "CUA_BACKEND": "fake", "TMPDIR": str(tmp_path),
+    env = {**os.environ, "CUA_BACKEND": "fake", **tmp_env(tmp_path),
            "CUA_LOG_DIR": str(tmp_path), **extra_env}
     return subprocess.run([str(SCRIPT), "hand-back"], input=stdin, capture_output=True,
                           env=env, timeout=15)
