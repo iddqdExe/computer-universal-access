@@ -6,7 +6,6 @@ import os
 import subprocess
 
 from AppKit import (
-    NSApplicationActivateAllWindows,
     NSApplicationActivationPolicyRegular,
     NSRunningApplication,
     NSWorkspace,
@@ -14,7 +13,10 @@ from AppKit import (
 from ApplicationServices import (
     AXUIElementCreateApplication,
     AXUIElementSetAttributeValue,
+    GetProcessForPID,
+    SetFrontProcessWithOptions,
     kAXFrontmostAttribute,
+    kSetFrontProcessFrontWindowOnly,
 )
 
 from ..core.backend import BackendError
@@ -29,11 +31,21 @@ def front_app_pid() -> int | None:
     return None if front is None else int(front.processIdentifier())
 
 
+def app_name(pid: int) -> str:
+    app = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+    name = app.localizedName() if app is not None else None
+    return str(name) if name else f"The app with pid {pid}"
+
+
 def activate_app(pid: int) -> None:
+    """The app comes to the front with its front window only; its other windows stay put."""
     app = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
     if app is None:
         raise BackendError(f"No running app with pid {pid}.")
-    app.activateWithOptions_(NSApplicationActivateAllWindows)
+    err, psn = GetProcessForPID(pid, None)
+    if err == 0 and SetFrontProcessWithOptions(psn, kSetFrontProcessFrontWindowOnly) == 0:
+        return
+    app.activateWithOptions_(0)  # main and key windows only
     AXUIElementSetAttributeValue(AXUIElementCreateApplication(pid), kAXFrontmostAttribute, True)
 
 

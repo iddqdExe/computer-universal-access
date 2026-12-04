@@ -40,6 +40,16 @@ class WindowInfo:
     pid: int
     title: str
     bounds: Rect
+    layer: int = 0  # 0: an ordinary app window; menus, the Dock and the menu bar sit above
+
+
+@dataclass(frozen=True)
+class AppWindow:
+    """An app and its window that gets input (None: the app has no active window)."""
+
+    pid: int
+    app: str
+    window: WindowInfo | None
 
 
 @dataclass(frozen=True)
@@ -82,6 +92,13 @@ class Backend(Protocol):
     ) -> None: ...
     def system_gesture_combo(self, name: str) -> str | None: ...
     def list_windows(self) -> list[WindowInfo]: ...
+    # The topmost window of any layer under the point, without own, Window Server and
+    # transparent windows; None: nothing an app owns is there (the menu bar, for one).
+    def window_at(self, gx: float, gy: float) -> WindowInfo | None: ...
+    # The app in front and its active window; None: the system cannot say which app it is.
+    def front_window(self) -> AppWindow | None: ...
+    # Only this window comes forward: it becomes its app's main window, then the app is
+    # activated without its other windows.
     def focus_window(self, window_id: str) -> None: ...
     def launch_app(self, name: str) -> None: ...
     def clipboard_get(self) -> str: ...
@@ -99,6 +116,7 @@ class Backend(Protocol):
     def keep_awake(self, on: bool) -> None: ...
     # Pid of the app in front now (asked at this moment, also without an AppKit loop).
     def front_app_pid(self) -> int | None: ...
-    def activate_app(self, pid: int) -> None: ...  # BackendError if no such app runs
+    # Front window only, as focus_window; BackendError if no such app runs.
+    def activate_app(self, pid: int) -> None: ...
     # The app Claude Code runs in: the outermost regular GUI app above this process.
     def host_app_pid(self) -> int | None: ...

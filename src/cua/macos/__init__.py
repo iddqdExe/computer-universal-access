@@ -6,7 +6,7 @@ from typing import Literal
 
 from PIL import Image
 
-from ..core.backend import GestureKind, GesturePhase, UIElement, WindowInfo
+from ..core.backend import AppWindow, GestureKind, GesturePhase, UIElement, WindowInfo
 from ..core.geometry import Display
 from . import apps as _apps
 from . import capture as _capture
@@ -67,6 +67,12 @@ class MacBackend:
 
     def list_windows(self) -> list[WindowInfo]:
         return _windows.list_windows()
+
+    def window_at(self, gx: float, gy: float) -> WindowInfo | None:
+        return _windows.window_at(gx, gy)
+
+    def front_window(self) -> AppWindow | None:
+        return _windows.front_window()
 
     def focus_window(self, window_id: str) -> None:
         _windows.focus_window(window_id)
