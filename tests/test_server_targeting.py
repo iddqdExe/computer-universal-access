@@ -261,3 +261,74 @@ async def test_input_tools_take_a_target(server):
 
 def test_instructions_explain_target():
     assert "target" in INSTRUCTIONS
+
+
+TARGETED.append("run_sequence")
+
+
+def front_moves_to_notes_on_shift(fake):
+    def on_key(name, down):
+        if (name, down) == ("shift", True):
+            fake.windows.remove(NOTES)
+            fake.windows.insert(0, NOTES)
+            fake.front = 42
+
+    fake.on_key = on_key
+
+
+async def test_a_sequence_stops_at_the_step_that_would_go_elsewhere(server, runtime, fake):
+    fake.windows, fake.front = [DOCS, NOTES], 9
+    async with Client(server) as c:
+        p = await px(c, runtime, *IN_NOTES)
+        r = await c.call_tool("run_sequence", {"steps": [
+            {"action": "key", "combo": "a"}, {"action": "click", **p}],
+            "target": "Finder", "screenshot": False})
+    assert r.is_error
+    assert ('Step 2 (click) was not run: it would go to Notes "Ideas", not to the target '
+            '"Finder". Step 1 ran' in text(r))
+    assert ("key", "a", True) in fake.calls
+    assert calls(fake, "mouse_button") == []
+
+
+async def test_another_app_taking_the_front_mid_sequence_stops_it_and_releases_keys(
+        server, fake):
+    fake.windows, fake.front = [DOCS, NOTES], 9
+    front_moves_to_notes_on_shift(fake)
+    async with Client(server) as c:
+        r = await c.call_tool("run_sequence", {"steps": [
+            {"action": "key_down", "combo": "shift"}, {"action": "type", "text": "x"}],
+            "target": "Finder", "screenshot": False})
+    assert r.is_error and "Step 2 (type) was not run" in text(r)
+    assert calls(fake, "type_unicode") == []
+    assert ("key", "shift", False) in fake.calls
+
+
+async def test_the_first_step_refused_says_no_step_ran(server, fake):
+    fake.windows, fake.front = [NOTES, DOCS], 42
+    async with Client(server) as c:
+        r = await c.call_tool("run_sequence", {"steps": [{"action": "key", "combo": "a"}],
+                                               "target": "Finder", "screenshot": False})
+    assert r.is_error and "Step 1 (key) was not run" in text(r) and "No step ran" in text(r)
+    assert ("key", "a", True) not in fake.calls
+
+
+async def test_a_click_step_raises_a_window_without_focus(server, runtime, fake):
+    fake.windows, fake.front = [NOTES, DOCS], 42
+    async with Client(server) as c:
+        p = await px(c, runtime, *IN_DOCS)
+        r = await c.call_tool("run_sequence", {"steps": [{"action": "click", **p}],
+                                               "screenshot": False})
+    assert text(r) == ('Sequence done (1 steps) → Finder "Documents"; '
+                       'step 1: brought it to the front first.')
+    assert fake.calls.index(("focus_window", "11")) < first_press(fake)
+
+
+async def test_a_sequence_names_where_its_input_went(server, fake):
+    fake.windows, fake.front = [DOCS, NOTES], 9
+    front_moves_to_notes_on_shift(fake)
+    async with Client(server) as c:
+        r = await c.call_tool("run_sequence", {"steps": [
+            {"action": "key_down", "combo": "shift"}, {"action": "type", "text": "x"},
+            {"action": "key_up", "combo": "shift"}], "screenshot": False})
+    assert text(r) == ('Sequence done (3 steps); input went to step 1 → Finder "Documents", '
+                       'step 2 → Notes "Ideas".')

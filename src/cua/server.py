@@ -49,8 +49,10 @@ from .core.targeting import (
     arrow,
     bring_forward,
     check_target,
+    describe,
     front_receiver,
     pointer_receiver,
+    summarize_sequence,
 )
 
 Target = int | Literal["all"]
@@ -62,6 +64,8 @@ InputTarget = str | int | None  # an app name or a window id from list_windows
 TARGET_DOC = ("target: an app name or window id from list_windows; if the input would go "
               "elsewhere, nothing is sent.")
 Direction = Literal["up", "down", "left", "right"]
+POINTER_STEPS = frozenset({"click", "mouse_down", "scroll"})  # checked under the point
+KEY_STEPS = frozenset({"key", "key_down", "type", "move_relative"})  # checked in front
 
 OBSERVER_MESSAGE = (
     "Another Claude Code session controls this computer; only viewing tools work here."
@@ -787,7 +791,10 @@ def build_server(
         return rt.done(f"{kind} done{arrow(r)}.", target, screenshot, on)
 
     @tool(action=True)
-    def run_sequence(steps: list[dict], screenshot: bool = True) -> Any:
+    @doc
+    def run_sequence(
+        steps: list[dict], target: InputTarget = None, screenshot: bool = True
+    ) -> Any:
         """Run timed steps locally in one call (max 60 s). Step actions: key, key_down,
         key_up, type, click, move, mouse_down, mouse_up, move_relative, scroll, wait,
         screenshot. Example: [{"action":"key","combo":"w","hold_ms":500},
@@ -801,10 +808,37 @@ def build_server(
                 points[i] = (gx, gy)
                 overlay = overlay or on
         index = {id(s): i for i, s in enumerate(parsed)}
+        receivers: list[tuple[int, str]] = []
+        notes: list[str] = []
+
+        def aim(s: Any, n: int, p: tuple[float, float] | None) -> None:
+            """Check the step against the target, raise its window, note who gets it."""
+            if s.action not in POINTER_STEPS and s.action not in KEY_STEPS:
+                return  # moves, releases, waits: a drop on another app is fine
+            if s.action in KEY_STEPS:
+                r = front_receiver(backend)
+            else:
+                r = pointer_receiver(backend, *(p if p is not None else backend.cursor()))
+            if target is not None:
+                try:
+                    check_target(backend, str(target), r)
+                except WrongTarget as exc:
+                    ran = ("No step ran" if n == 1 else "Step 1 ran" if n == 2
+                           else f"Steps 1–{n - 1} ran")
+                    raise ToolError(f"Step {n} ({s.action}) was not run: {exc}. {ran}; held "
+                                    "keys and buttons were released.") from None
+            if r is not None:
+                receivers.append((n, describe(r)))
+            if s.action == "click":
+                note = bring_forward(backend, control, r, ())
+                if note:
+                    notes.append(f"step {n}: {note}")
 
         def perform(s: Any) -> Any:
             held.touch()
-            p = points.get(index[id(s)])
+            i = index[id(s)]
+            p = points.get(i)
+            aim(s, i + 1, p)
             match s.action:
                 case "key":
                     act.press_combo(parse_combo(s.combo), s.repeat, s.hold_ms)
@@ -836,7 +870,7 @@ def build_server(
             shots = execute_sequence(parsed, perform, control, control.sleep_until,
                                      time.perf_counter)
         flat = [item for shot in shots for item in shot]
-        summary = f"Sequence done ({len(parsed)} steps)."
+        summary = summarize_sequence(len(parsed), receivers, notes)
         result = rt.done(summary, None, screenshot)
         if isinstance(result, str):
             return [result, *flat] if flat else result
