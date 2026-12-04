@@ -255,19 +255,7 @@ class TestWindow:
 
     def assert_on_top(self, gx: float, gy: float) -> None:
         """Refuse to click unless our window is the topmost window at (gx, gy)."""
-        infos = Quartz.CGWindowListCopyWindowInfo(
-            Quartz.kCGWindowListOptionOnScreenOnly, Quartz.kCGNullWindowID
-        )
-        under = [i for i in infos if _contains(i["kCGWindowBounds"], gx, gy)]
-        for info in under:
-            if float(info.get("kCGWindowAlpha", 1)) == 0 or _is_cursor(info):
-                continue
-            if int(info["kCGWindowOwnerPID"]) != os.getpid():
-                stack = [(i.get("kCGWindowOwnerName"), i.get("kCGWindowName")) for i in under]
-                pytest.fail(f"another window ({info.get('kCGWindowOwnerName')}) covers "
-                            f"the test window at ({gx}, {gy}); not clicking. Stack: {stack}")
-            return
-        pytest.fail("test window is not on screen; not clicking")
+        assert_topmost(os.getpid(), gx, gy)
 
     def focus_text(self, actions) -> None:
         """Click into the text view, then insist it has focus before anyone types."""
@@ -283,6 +271,23 @@ class TestWindow:
             pytest.fail("test app is not frontmost; not typing")
         if self.window.firstResponder() != self.text_view:
             pytest.fail("text view does not have focus; not typing")
+
+
+def assert_topmost(pid: int, gx: float, gy: float) -> None:
+    """Refuse to click unless a window of this process is the topmost window at (gx, gy)."""
+    infos = Quartz.CGWindowListCopyWindowInfo(
+        Quartz.kCGWindowListOptionOnScreenOnly, Quartz.kCGNullWindowID
+    )
+    under = [i for i in infos if _contains(i["kCGWindowBounds"], gx, gy)]
+    for info in under:
+        if float(info.get("kCGWindowAlpha", 1)) == 0 or _is_cursor(info):
+            continue
+        if int(info["kCGWindowOwnerPID"]) != pid:
+            stack = [(i.get("kCGWindowOwnerName"), i.get("kCGWindowName")) for i in under]
+            pytest.fail(f"another window ({info.get('kCGWindowOwnerName')}) covers "
+                        f"the test window at ({gx}, {gy}); not clicking. Stack: {stack}")
+        return
+    pytest.fail("test window is not on screen; not clicking")
 
 
 def _contains(b, gx: float, gy: float) -> bool:
@@ -354,14 +359,17 @@ def focused_app_pid() -> int | None:
 class TargetApp:
     """tests/macos/target_app.py in its own process; its stdout lines are queued."""
 
-    def __init__(self) -> None:
+    def __init__(self, title: str | None = None, windows: int = 1, dx: float = 0) -> None:
         from . import target_app
 
-        self.title = target_app.TITLE
+        self.title = title or target_app.TITLE
+        self.titles = ([self.title] if windows == 1
+                       else [f"{self.title} {k}" for k in range(1, windows + 1)])
         self.button_title = target_app.BUTTON_TITLE
         # stderr must not inherit the caller's pipe: an orphaned app would keep it open
         self.proc = subprocess.Popen(
-            [sys.executable, str(Path(target_app.__file__))],
+            [sys.executable, str(Path(target_app.__file__)), "--title", self.title,
+             "--windows", str(windows), "--dx", str(dx)],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
         )
         self.lines: queue.Queue[str] = queue.Queue()
@@ -378,13 +386,18 @@ class TargetApp:
         except queue.Empty:
             return None
 
+    def window(self, backend, k: int = 1, timeout: float = 5.0):
+        """Its k-th window as list_windows reports it, once it is on screen."""
+        title = self.titles[k - 1]
+        deadline = time.monotonic() + timeout
+        while not any(w.title == title for w in backend.list_windows()):
+            assert time.monotonic() < deadline, f"target app window {title!r} did not appear"
+            pump(0.1)
+        return next(w for w in backend.list_windows() if w.title == title)
+
     def bring_to_front(self, backend, timeout: float = 5.0) -> None:
         deadline = time.monotonic() + timeout
-        while not any(w.title == self.title for w in backend.list_windows()):
-            assert time.monotonic() < deadline, "target app window did not appear"
-            pump(0.1)
-        window = next(w for w in backend.list_windows() if w.title == self.title)
-        backend.focus_window(window.id)
+        backend.focus_window(self.window(backend, 1, timeout).id)
         while front_pid() != self.proc.pid:
             assert time.monotonic() < deadline, "target app did not come to the front"
             pump(0.05)
@@ -392,6 +405,21 @@ class TargetApp:
     def close(self) -> None:
         self.proc.terminate()
         self.proc.wait(5)
+
+
+def pad_center(w) -> tuple[float, float]:
+    """The plain click area of a target_app window (no first mouse), in global points."""
+    from .target_app import PAD
+
+    x, y, width, height = PAD
+    return w.bounds.x + x + width / 2, w.bounds.y + w.bounds.height - (y + height / 2)
+
+
+def wait_front(pid: int, timeout: float = 3.0) -> None:
+    deadline = time.monotonic() + timeout
+    while front_pid() != pid:
+        assert time.monotonic() < deadline, f"app {pid} did not come to the front"
+        pump(0.05)
 
 
 def menu_title_center(pid: int, title: str) -> tuple[float, float]:

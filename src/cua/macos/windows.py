@@ -8,7 +8,6 @@ import time
 
 import Quartz
 from AppKit import (
-    NSApplicationActivateAllWindows,
     NSBundle,
     NSPasteboard,
     NSPasteboardTypeString,
@@ -22,7 +21,6 @@ from ApplicationServices import (
     AXUIElementSetAttributeValue,
     AXValueGetValue,
     kAXErrorSuccess,
-    kAXFrontmostAttribute,
     kAXMainAttribute,
     kAXPositionAttribute,
     kAXRaiseAction,
@@ -31,8 +29,9 @@ from ApplicationServices import (
     kAXWindowsAttribute,
 )
 
-from ..core.backend import BackendError, WindowInfo
+from ..core.backend import AppWindow, BackendError, WindowInfo
 from ..core.geometry import Rect
+from . import apps
 
 LAUNCH_TIMEOUT_S = 10.0
 WINDOW_WAIT_S = 3.0  # apps without windows (menu bar utilities) must not stall a launch
@@ -47,6 +46,7 @@ def _window_info(info) -> WindowInfo:
         pid=int(info["kCGWindowOwnerPID"]),
         title=str(info.get("kCGWindowName") or ""),
         bounds=Rect(float(b["X"]), float(b["Y"]), float(b["Width"]), float(b["Height"])),
+        layer=int(info.get("kCGWindowLayer", 0)),
     )
 
 
@@ -63,6 +63,40 @@ def list_windows(exclude_own: bool = True) -> list[WindowInfo]:
         if int(i.get("kCGWindowLayer", 0)) == 0
         and not (exclude_own and int(i["kCGWindowOwnerPID"]) == own)
     ]
+
+
+def _pick_under(infos, gx: float, gy: float, own_pid: int) -> WindowInfo | None:
+    """The topmost window under the point; own, Window Server and invisible ones skipped."""
+    for i in infos or []:
+        b = i["kCGWindowBounds"]
+        if not (b["X"] <= gx < b["X"] + b["Width"] and b["Y"] <= gy < b["Y"] + b["Height"]):
+            continue
+        if (int(i["kCGWindowOwnerPID"]) == own_pid
+                or i.get("kCGWindowOwnerName") == "Window Server"
+                or float(i.get("kCGWindowAlpha", 1)) == 0):
+            continue
+        return _window_info(i)
+    return None
+
+
+def window_at(gx: float, gy: float) -> WindowInfo | None:
+    infos = Quartz.CGWindowListCopyWindowInfo(
+        Quartz.kCGWindowListOptionOnScreenOnly, Quartz.kCGNullWindowID
+    )
+    return _pick_under(infos, gx, gy, os.getpid())
+
+
+def _active_window(pid: int, windows: list[WindowInfo]) -> WindowInfo | None:
+    """The topmost ordinary window, if the front app owns it (a sheet over it counts too)."""
+    return windows[0] if windows and windows[0].pid == pid else None
+
+
+def front_window() -> AppWindow | None:
+    pid = apps.front_app_pid()
+    if pid is None:
+        return None
+    top = _active_window(pid, list_windows())
+    return AppWindow(pid, top.app if top else apps.app_name(pid), top)
 
 
 def _ax_attr(element, name):
@@ -92,6 +126,9 @@ def _find_ax_window(pid: int, title: str, x: float, y: float):
 
 
 def focus_window(window_id: str) -> None:
+    """Only this window comes forward: main in its app first, then the app without the rest.
+    If Accessibility cannot find the window (games, Java apps, sheets), the app still comes
+    forward with its front window; callers check which window is active."""
     infos = None
     if window_id.isdigit():
         infos = Quartz.CGWindowListCopyWindowInfo(
@@ -100,19 +137,13 @@ def focus_window(window_id: str) -> None:
     if not infos:
         raise BackendError(f"No window with id {window_id}; call list_windows for current ids.")
     w = _window_info(infos[0])
-    app = NSRunningApplication.runningApplicationWithProcessIdentifier_(w.pid)
-    if app is None:
+    if NSRunningApplication.runningApplicationWithProcessIdentifier_(w.pid) is None:
         raise BackendError(f"The app that owns window {window_id} is no longer running.")
-    app.activateWithOptions_(NSApplicationActivateAllWindows)
-    AXUIElementSetAttributeValue(AXUIElementCreateApplication(w.pid), kAXFrontmostAttribute, True)
     ax_window = _find_ax_window(w.pid, w.title, w.bounds.x, w.bounds.y)
-    if ax_window is None:
-        raise BackendError(
-            f"Window {window_id} of {w.app} was not found through Accessibility "
-            "(run check_setup)."
-        )
-    AXUIElementPerformAction(ax_window, kAXRaiseAction)
-    AXUIElementSetAttributeValue(ax_window, kAXMainAttribute, True)
+    if ax_window is not None:
+        AXUIElementSetAttributeValue(ax_window, kAXMainAttribute, True)
+        AXUIElementPerformAction(ax_window, kAXRaiseAction)
+    apps.activate_app(w.pid)
 
 
 def _app_path(name: str) -> str | None:

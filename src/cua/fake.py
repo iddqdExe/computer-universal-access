@@ -9,6 +9,7 @@ from typing import Literal
 from PIL import Image
 
 from .core.backend import (
+    AppWindow,
     BackendError,
     GestureKind,
     GesturePhase,
@@ -44,6 +45,7 @@ class FakeBackend:
         self.clipboard = ""
         self.awake: list[bool] = []  # keep_awake calls
         self.front: int | None = None  # pid of the app in front
+        self.focus_takes_effect = True  # focus_window brings a known window forward
         self.host: int | None = FAKE_HOST_PID
         self.granted = {"accessibility": True, "screen_recording": True}
         self._cursor = (0.0, 0.0)
@@ -113,10 +115,27 @@ class FakeBackend:
         return SYSTEM_GESTURES.get(name)
 
     def list_windows(self) -> list[WindowInfo]:
-        return list(self.windows)
+        return [w for w in self.windows if w.layer == 0]
+
+    def window_at(self, gx: float, gy: float) -> WindowInfo | None:
+        return next((w for w in self.windows if w.bounds.contains(gx, gy)), None)
+
+    def front_window(self) -> AppWindow | None:
+        if self.front is None:
+            return None
+        ordinary = self.list_windows()
+        top = ordinary[0] if ordinary and ordinary[0].pid == self.front else None
+        name = top.app if top else next(
+            (w.app for w in self.windows if w.pid == self.front), f"App {self.front}")
+        return AppWindow(self.front, name, top)
 
     def focus_window(self, window_id: str) -> None:
         self._record("focus_window", window_id)
+        w = next((w for w in self.windows if w.id == window_id), None)
+        if w is not None and self.focus_takes_effect:
+            self.windows.remove(w)
+            self.windows.insert(0, w)
+            self.front = w.pid
 
     def launch_app(self, name: str) -> None:
         self._record("launch_app", name)

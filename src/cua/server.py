@@ -18,7 +18,7 @@ from .config import Settings
 from .core.actionlog import ActionLog
 from .core.actions import Actions
 from .core.awake import KeepAwake
-from .core.backend import Backend, BackendError, UIElement, Unsupported, WindowInfo
+from .core.backend import AppWindow, Backend, BackendError, UIElement, Unsupported, WindowInfo
 from .core.control import CallScope, Control, Interrupted, Stopped
 from .core.geometry import (
     CoordinateError,
@@ -44,13 +44,30 @@ from .core.imaging import (
 from .core.keys import KeyNameError, parse_combo
 from .core.sequence import MAX_SEQUENCE_MS, parse_steps
 from .core.sequence import run_sequence as execute_sequence
+from .core.targeting import (
+    WrongTarget,
+    arrow,
+    bring_forward,
+    check_target,
+    covers,
+    describe,
+    front_receiver,
+    pointer_receiver,
+    summarize_sequence,
+    wait_active,
+)
 
 Target = int | Literal["all"]
 SpaceKey = int | Literal["all", "frame"]  # "frame": the last window or region screenshot
 Detail = Literal["normal", "high"]
 Ms = Annotated[int, Field(ge=0, le=MAX_SEQUENCE_MS)]  # one call may take a minute at most
 Button = Literal["left", "right", "middle"]
+InputTarget = str | int | None  # an app name or a window id from list_windows
+TARGET_DOC = ("target: an app name or window id from list_windows; if the input would go "
+              "elsewhere, nothing is sent.")
 Direction = Literal["up", "down", "left", "right"]
+POINTER_STEPS = frozenset({"click", "mouse_down", "scroll"})  # checked under the point
+KEY_STEPS = frozenset({"key", "key_down", "type", "move_relative"})  # checked in front
 
 OBSERVER_MESSAGE = (
     "Another Claude Code session controls this computer; only viewing tools work here."
@@ -79,6 +96,12 @@ After a window or region screenshot, actions without display take that image's p
 coordinates from a display screenshot, ui_tree, list_windows or cursor_position, pass display=N.
 Action tools return a fresh screenshot of the whole display unless screenshot=false, so the
 next actions take display pixels again.
+Action results name the app and window that got the input, e.g. → Finder "Documents".
+A click on a window that is not active brings it to the front first (not with cmd), so the
+click is not lost.
+click, drag, mouse_down, scroll, type_text, key and run_sequence take an optional target (an
+app name or a window id from list_windows): if the input would go elsewhere, nothing is sent
+and the error says what is in front.
 Menus: while a menu is open, hovering another menu title switches to it,
 and clicking the title of the open menu closes it.
 Nothing can be clicked under a camera notch in the menu bar (list_displays shows where).
@@ -389,6 +412,24 @@ def build_server(
     server = MCPServer("computer", instructions=INSTRUCTIONS)
     act = rt.actions
 
+    def noted(note: str) -> str:
+        return f" ({note})" if note else ""
+
+    def guard(target: InputTarget, r: AppWindow | None) -> None:
+        """Refuse input that would not reach the target; release whatever is held."""
+        if target is None:
+            return
+        try:
+            check_target(backend, str(target), r)
+        except WrongTarget as exc:
+            held.release_all()
+            raise ToolError(f"Not done: {exc}. Nothing was sent; held keys and buttons were "
+                            "released.") from None
+
+    def doc(fn: Callable[..., Any]) -> Callable[..., Any]:
+        fn.__doc__ = f"{fn.__doc__}\n{TARGET_DOC}"
+        return fn
+
     def tool(action: bool) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
         def register(fn: Callable[..., Any]) -> Callable[..., Any]:
             @functools.wraps(fn)
@@ -578,14 +619,16 @@ def build_server(
         """Move the mouse to a point of a screenshot (optionally smoothly over duration_ms)."""
         gx, gy, target, on = rt.point(x, y, display)
         with control.acting(on):
+            r = pointer_receiver(backend, gx, gy)
             act.move(gx, gy, duration_ms)
-        return rt.done("Moved.", target, screenshot, on)
+        return rt.done(f"Moved{arrow(r)}.", target, screenshot, on)
 
     @tool(action=True)
+    @doc
     def click(
         x: float | None = None, y: float | None = None, display: Target | None = None,
         button: Button = "left", count: Annotated[int, Field(ge=1, le=3)] = 1,
-        modifiers: list[str] | None = None,
+        modifiers: list[str] | None = None, target: InputTarget = None,
         screenshot: bool = True,
     ) -> Any:
         """Click at a point (or at the cursor). count=2 double-click; modifiers e.g. ["cmd"]."""
@@ -593,100 +636,129 @@ def build_server(
         _both_or_neither(x, y)
         if x is None or y is None:
             gx, gy, on = rt.cursor_point(press=True)
-            target: SpaceKey | None = rt.last_target
+            space_key: SpaceKey | None = rt.last_target
         else:
-            gx, gy, target, on = rt.point(x, y, display, press=True)
+            gx, gy, space_key, on = rt.point(x, y, display, press=True)
         with control.acting(on):
+            r = pointer_receiver(backend, gx, gy)
+            guard(target, r)
+            note = bring_forward(backend, control, r, mods)
             act.click(gx, gy, button, count, mods)
-        return rt.done("Clicked.", target, screenshot, on)
+        return rt.done(f"Clicked{arrow(r)}{noted(note)}.", space_key, screenshot, on)
 
     @tool(action=True)
+    @doc
     def drag(
         x1: float, y1: float, x2: float, y2: float, display: Target | None = None,
-        button: Button = "left", duration_ms: Ms = 300, screenshot: bool = True,
+        button: Button = "left", duration_ms: Ms = 300, target: InputTarget = None,
+        screenshot: bool = True,
     ) -> Any:
         """Press at (x1, y1), move to (x2, y2) and release."""
-        gx1, gy1, target, on = rt.point(x1, y1, display, press=True)
-        gx2, gy2, _, dropped = rt.point(x2, y2, target)  # a drop there is fine: no menu
+        gx1, gy1, space_key, on = rt.point(x1, y1, display, press=True)
+        gx2, gy2, _, dropped = rt.point(x2, y2, space_key)  # a drop there is fine: no menu
         with control.acting(on):
+            r = pointer_receiver(backend, gx1, gy1)
+            guard(target, r)  # only the press: a drop on another app is fine
+            if covers(backend, r, gx2, gy2):
+                note = ("left it in the background: bringing it to the front would cover the "
+                        "drop point")
+            else:
+                note = bring_forward(backend, control, r, ())
             act.drag((gx1, gy1), (gx2, gy2), button, duration_ms)
-        return rt.done("Dragged.", target, screenshot, dropped)
+        return rt.done(f"Dragged{arrow(r)}{noted(note)}.", space_key, screenshot, dropped)
 
     @tool(action=True)
-    def mouse_down(button: Button = "left") -> str:
+    @doc
+    def mouse_down(button: Button = "left", target: InputTarget = None) -> str:
         """Press and hold a mouse button at the cursor (auto-released after 30 s idle)."""
-        _, _, on = rt.cursor_point(press=True)
+        gx, gy, on = rt.cursor_point(press=True)
         with control.acting(on):
+            r = pointer_receiver(backend, gx, gy)
+            guard(target, r)
             act.mouse_down(button)
-        return f"{button} button down."
+        return f"{button} button down{arrow(r)}."
 
     @tool(action=True)
     def mouse_up(button: Button = "left") -> str:
         """Release a held mouse button."""
-        _, _, on = rt.cursor_point()
+        gx, gy, on = rt.cursor_point()
         with control.acting(on):
+            r = pointer_receiver(backend, gx, gy)
             act.mouse_up(button)
-        return f"{button} button up."
+        return f"{button} button up{arrow(r)}."
 
     @tool(action=True)
     def mouse_move_relative(dx: int, dy: int) -> str:
         """Move the mouse by a relative amount in device units (camera control in games)."""
         _, _, on = rt.cursor_point()
         with control.acting(on):
+            r = front_receiver(backend)
             backend.mouse_move_relative(dx, dy)
-        return "Moved."
+        return f"Moved{arrow(r)}."
 
     @tool(action=True)
+    @doc
     def scroll(
         x: float, y: float, direction: Direction, amount: float = 3,
         unit: Literal["lines", "pixels"] = "lines", momentum: bool = False,
-        display: Target | None = None, screenshot: bool = True,
+        display: Target | None = None, target: InputTarget = None, screenshot: bool = True,
     ) -> Any:
         """Scroll at a point: lines (mouse wheel) or pixels (trackpad-like, optional momentum)."""
-        gx, gy, target, on = rt.point(x, y, display)
+        gx, gy, space_key, on = rt.point(x, y, display)
         with control.acting(on):
+            r = pointer_receiver(backend, gx, gy)
+            guard(target, r)
             act.scroll(gx, gy, direction, amount, unit, momentum)
-        return rt.done("Scrolled.", target, screenshot, on)
+        return rt.done(f"Scrolled{arrow(r)}.", space_key, screenshot, on)
 
     # --- keyboard -------------------------------------------------------------
 
     @tool(action=True)
+    @doc
     def type_text(
         text: str, mode: Literal["unicode", "keys"] = "unicode",
-        interval_ms: Annotated[int, Field(ge=0, le=1000)] = 0, screenshot: bool = True,
+        interval_ms: Annotated[int, Field(ge=0, le=1000)] = 0, target: InputTarget = None,
+        screenshot: bool = True,
     ) -> Any:
         """Type text. unicode works with any layout; keys presses US-layout keys (games).
         A newline presses Return, which may send or submit; for a line break inside a chat
         or form field press key("shift+enter") instead."""
         _within_a_minute(len(text) * interval_ms)
         with control.acting(rt.overlay_display()):
+            r = front_receiver(backend)
+            guard(target, r)
             act.type_text(text, mode, interval_ms)
-        return rt.done(f"Typed {len(text)} characters.", None, screenshot)
+        return rt.done(f"Typed {len(text)} characters{arrow(r)}.", None, screenshot)
 
     @tool(action=True)
+    @doc
     def key(
         combo: str, repeat: Annotated[int, Field(ge=1, le=100)] = 1, hold_ms: Ms = 0,
-        screenshot: bool = True,
+        target: InputTarget = None, screenshot: bool = True,
     ) -> Any:
         """Press a key combo like "cmd+shift+4", "ctrl+c", "enter", "f5"."""
         _within_a_minute(repeat * hold_ms)
         with control.acting(rt.overlay_display()):
+            r = front_receiver(backend)
+            guard(target, r)
             act.press_combo(parse_combo(combo), repeat, hold_ms)
-        return rt.done(f"Pressed {combo}.", None, screenshot)
+        return rt.done(f"Pressed {combo}{arrow(r)}.", None, screenshot)
 
     @tool(action=True)
     def key_down(combo: str) -> str:
         """Hold keys down until key_up (auto-released after 30 s without tool calls)."""
         with control.acting(None):
+            r = front_receiver(backend)
             act.key_down(parse_combo(combo))
-        return f"Holding {combo}."
+        return f"Holding {combo}{arrow(r)}."
 
     @tool(action=True)
     def key_up(combo: str) -> str:
         """Release keys held with key_down."""
         with control.acting(None):
+            r = front_receiver(backend)
             act.key_up(parse_combo(combo))
-        return f"Released {combo}."
+        return f"Released {combo}{arrow(r)}."
 
     # --- gestures and sequences -----------------------------------------------
 
@@ -706,8 +778,9 @@ def build_server(
             if combo is None:
                 raise ToolError(f"{kind} is not available on this OS.")
             with control.acting(None):
+                r = front_receiver(backend)
                 act.press_combo(parse_combo(combo))
-            return rt.done(f"{kind} done.", None, screenshot)
+            return rt.done(f"{kind} done{arrow(r)}.", None, screenshot)
         if kind in ("pinch", "rotate") and amount is None:
             raise ToolError(f"{kind} needs amount.")
         if kind == "swipe" and direction is None:
@@ -719,12 +792,16 @@ def build_server(
         else:
             gx, gy, target, on = rt.point(x, y, display)
         with control.acting(on):
+            r = pointer_receiver(backend, gx, gy)
             act.gesture(kind, gx, gy, 1.0 if amount is None else amount, duration_ms, fingers,
                         direction)
-        return rt.done(f"{kind} done.", target, screenshot, on)
+        return rt.done(f"{kind} done{arrow(r)}.", target, screenshot, on)
 
     @tool(action=True)
-    def run_sequence(steps: list[dict], screenshot: bool = True) -> Any:
+    @doc
+    def run_sequence(
+        steps: list[dict], target: InputTarget = None, screenshot: bool = True
+    ) -> Any:
         """Run timed steps locally in one call (max 60 s). Step actions: key, key_down,
         key_up, type, click, move, mouse_down, mouse_up, move_relative, scroll, wait,
         screenshot. Example: [{"action":"key","combo":"w","hold_ms":500},
@@ -738,10 +815,36 @@ def build_server(
                 points[i] = (gx, gy)
                 overlay = overlay or on
         index = {id(s): i for i, s in enumerate(parsed)}
+        receivers: list[tuple[int, str]] = []
+        notes: list[str] = []
+
+        def aim(s: Any, n: int, p: tuple[float, float] | None) -> None:
+            """Check the step against the target, raise its window, note who gets it."""
+            if s.action not in POINTER_STEPS and s.action not in KEY_STEPS:
+                return  # moves, releases, waits: a drop on another app is fine
+            if s.action in KEY_STEPS:
+                r = front_receiver(backend)
+            else:
+                r = pointer_receiver(backend, *(p if p is not None else backend.cursor()))
+            if target is not None:
+                try:
+                    check_target(backend, str(target), r)
+                except WrongTarget as exc:
+                    ran = ("No step ran" if n == 1 else "Step 1 ran" if n == 2
+                           else f"Steps 1–{n - 1} ran")
+                    raise ToolError(f"Step {n} ({s.action}) was not run: {exc}. {ran}; held "
+                                    "keys and buttons were released.") from None
+            if r is not None:
+                receivers.append((n, describe(r)))
+            if s.action == "click":
+                note = bring_forward(backend, control, r, ())
+                if note:
+                    notes.append(f"step {n}: {note}")
 
         def perform(s: Any) -> Any:
             held.touch()
-            p = points.get(index[id(s)])
+            i = index[id(s)]
+            p = points.get(i)
             match s.action:
                 case "key":
                     act.press_combo(parse_combo(s.combo), s.repeat, s.hold_ms)
@@ -770,10 +873,11 @@ def build_server(
             return None
 
         with control.acting(overlay):
-            shots = execute_sequence(parsed, perform, control, control.sleep_until,
-                                     time.perf_counter)
+            shots = execute_sequence(
+                parsed, perform, control, control.sleep_until, time.perf_counter,
+                prepare=lambda s: aim(s, index[id(s)] + 1, points.get(index[id(s)])))
         flat = [item for shot in shots for item in shot]
-        summary = f"Sequence done ({len(parsed)} steps)."
+        summary = summarize_sequence(len(parsed), receivers, notes)
         result = rt.done(summary, None, screenshot)
         if isinstance(result, str):
             return [result, *flat] if flat else result
@@ -798,7 +902,10 @@ def build_server(
         on = window_display(window_id)
         with control.acting(on):
             backend.focus_window(window_id)
-        return rt.done("Focused.", on, screenshot)
+            came = wait_active(backend, control, window_id)
+        message = ("Focused." if came
+                   else f"Window {window_id} did not come to the front within 1 s.")
+        return rt.done(message, on, screenshot)
 
     @tool(action=True)
     def launch_app(name: str, screenshot: bool = True) -> Any:
@@ -824,7 +931,9 @@ def build_server(
             c = _containing(backend.displays(), el.bounds.x + el.bounds.width / 2,
                             el.bounds.y + el.bounds.height / 2)
             on = c.index if c else None
+        note = ""
         with control.acting(on):
+            r = front_receiver(backend)
             try:
                 backend.ui_press(element_id)
             except Unsupported:  # only then: a failed press may still have happened
@@ -839,8 +948,10 @@ def build_server(
                 if _under_notch(backend.displays(), cx, cy):
                     raise ToolError(f"{element_id} cannot be pressed through Accessibility and "
                                     f"{NOTCH_MESSAGE}.") from None
+                r = pointer_receiver(backend, cx, cy)
+                note = bring_forward(backend, control, r, ())
                 act.click(cx, cy)
-        return rt.done(f"Pressed {element_id}.", on, screenshot)
+        return rt.done(f"Pressed {element_id}{arrow(r)}{noted(note)}.", on, screenshot)
 
     @tool(action=True)
     def focus_element(element_id: str) -> str:
