@@ -100,8 +100,10 @@ class Actions:
             for n in range(1, count + 1):
                 self.control.check()
                 self.backend.mouse_button(button, True, gx, gy, n)
-                self.sleep(CLICK_HOLD_S)
-                self.backend.mouse_button(button, False, gx, gy, n)
+                try:  # a stop or cancel ends the hold: the button still goes up
+                    self.sleep(CLICK_HOLD_S)
+                finally:
+                    self.backend.mouse_button(button, False, gx, gy, n)
         finally:
             self._release_modifiers(modifiers)
 
