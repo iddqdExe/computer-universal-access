@@ -82,7 +82,8 @@ def check_target(backend: Backend, target: str, r: AppWindow | None) -> None:
             return
     elif r is not None:
         name = target.casefold()
-        if r.app.casefold() == name or (r.window is not None and r.window.exe.casefold() == name):
+        exe = r.window.exe.casefold() if r.window is not None else ""
+        if r.app.casefold() == name or (exe and exe == name):
             return
     raise WrongTarget(f'it would go to {describe(r)}, not to the target "{target}"')
 

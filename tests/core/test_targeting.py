@@ -268,3 +268,10 @@ def test_bring_forward_skips_when_click_activates(fake, control):
     r = pointer_receiver(fake, 150, 150)
     assert bring_forward(fake, control, r, ()) == ""
     assert focused(fake) == []
+
+
+def test_an_empty_target_never_matches_an_empty_exe(fake):
+    w = WindowInfo("10", "Notes", 7, "Doc", Rect(100, 100, 600, 400))
+    fake.windows = [w]
+    with pytest.raises(WrongTarget):
+        check_target(fake, "", AppWindow(7, "Notes", w))

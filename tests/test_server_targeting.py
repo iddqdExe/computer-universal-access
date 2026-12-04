@@ -438,3 +438,35 @@ async def test_screenshot_window_by_exe(server, fake):
     async with Client(server) as c:
         r = await c.call_tool("screenshot", {"window": "notepad"})
     assert not r.is_error
+
+
+async def test_screenshot_window_empty_name_does_not_match_an_empty_exe(server, fake):
+    fake.windows = [WindowInfo("10", "Notes", 7, "Doc", Rect(100, 100, 600, 400))]
+    async with Client(server) as c:
+        r = await c.call_tool("screenshot", {"window": ""})
+    assert r.is_error
+    assert "No window" in text(r)
+
+
+async def test_releasing_and_element_tools_work_while_input_is_blocked(server, fake):
+    fake.windows, fake.front = [DOCS], 9
+    fake.elements = [UIElement("e1", "AXButton", "OK", "", True, False, Rect(140, 140, 50, 20))]
+    async with Client(server) as c:
+        await c.call_tool("ui_tree", {})
+        await c.call_tool("mouse_down", {})
+        await c.call_tool("key_down", {"combo": "a"})
+        await c.call_tool("key_down", {"combo": "b"})
+        fake.blocked = {9: "it runs as administrator"}
+        results = [
+            await c.call_tool("mouse_up", {}),
+            await c.call_tool("key_up", {"combo": "a"}),
+            await c.call_tool("release_all", {}),
+            await c.call_tool("click_element", {"element_id": "e1", "screenshot": False}),
+            await c.call_tool("focus_element", {"element_id": "e1"}),
+        ]
+    assert [r.is_error for r in results] == [False] * 5
+    assert not any("Not done" in text(r) for r in results)
+    sent = [c[:3] for c in fake.calls if c[0] in ("mouse_button", "key")]
+    assert sent[-3:] == [("mouse_button", "left", False), ("key", "a", False),
+                         ("key", "b", False)]
+    assert ("ui_press", "e1") in fake.calls and ("ui_focus", "e1") in fake.calls

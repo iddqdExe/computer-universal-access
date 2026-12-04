@@ -516,7 +516,8 @@ def build_server(
         if i is None:
             name = window.casefold()
             i = next((i for i, w in enumerate(windows)
-                      if name in (w.app.casefold(), w.exe.casefold())), None)
+                      if w.app.casefold() == name or (w.exe and w.exe.casefold() == name)),
+                     None)
         if i is None:
             raise ToolError(f'No window "{window}"; call list_windows for ids and app names.')
         w = windows[i]
