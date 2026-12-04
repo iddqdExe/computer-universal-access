@@ -13,6 +13,8 @@ import pytest
 from cua.win import api
 from cua.win.testwindow import TestWindowProcess
 
+GA_ROOT = 2
+
 
 @pytest.fixture
 def target():
@@ -25,11 +27,24 @@ def target():
 
 
 def require_front(backend, target: TestWindowProcess, timeout: float = 2.0) -> None:
-    """Skip the test, before it sends any input, unless the test window is the active window.
+    """Skip the test, before it sends any input, unless the test window is the active window
+    and on top at the centre of its client area and of each control, where input goes.
 
     Windows itself is asked, not the backend under test."""
     deadline = time.monotonic() + timeout
-    while api.user32.GetForegroundWindow() != target.hwnd:
+    while not _front_and_on_top(target):
         if time.monotonic() >= deadline:
-            pytest.skip("the test window is not the active window; no input sent")
+            pytest.skip("the test window is not the active window on top; no input sent")
         time.sleep(0.05)
+
+
+def _front_and_on_top(target: TestWindowProcess) -> bool:
+    user32 = api.user32
+    if user32.GetForegroundWindow() != target.hwnd:
+        return False
+    for r in target.rects.values():
+        under = user32.WindowFromPoint(api.POINT(int(r.x + r.width // 2),
+                                                 int(r.y + r.height // 2)))
+        if not under or user32.GetAncestor(under, GA_ROOT) != target.hwnd:
+            return False
+    return True

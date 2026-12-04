@@ -316,6 +316,13 @@ class TestWindowProcess:
         raise TimeoutError(f"no {prefix!r} line from the test window in {timeout} s; "
                            f"unread lines: {unread}")
 
+    def drain(self) -> list[str]:
+        """Discard the unread lines and return them: call it before an action whose answer
+        wait_line reads, so an earlier line cannot stand in for it."""
+        with self._changed:
+            lines, self._lines = self._lines, []
+        return lines
+
     def close(self) -> None:
         """Quit the window process, kill it if it does not quit, and wait until it is gone."""
         if self.proc.poll() is None:

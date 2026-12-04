@@ -42,6 +42,19 @@ def test_start_reads_the_window_and_its_rects_and_send_gets_the_reply(monkeypatc
     assert w.proc.returncode == 0
 
 
+def test_drain_discards_the_unread_lines(monkeypatch):
+    stand_in(monkeypatch, STAND_IN)
+    w = TestWindowProcess.start()
+    try:
+        assert w.send("text") == "reply to text"  # so the earlier "pressed" has been read
+        assert w.drain() == ["pressed"]
+        with pytest.raises(TimeoutError, match="'pressed'"):
+            w.wait_line("pressed", timeout=0.2)
+        assert w.drain() == []
+    finally:
+        w.close()
+
+
 def test_a_window_that_dies_before_ready_is_reported_with_its_stderr(monkeypatch):
     stand_in(monkeypatch, "import sys; sys.exit('no desktop here')")
     with pytest.raises(RuntimeError, match="no desktop here"):

@@ -155,6 +155,12 @@ _PROTOTYPES: dict[str, dict[str, tuple[Any, ...]]] = {
         "MessageBoxW": (INT, HWND, LPCWSTR, LPCWSTR, UINT),
         "LoadCursorW": (HCURSOR, HINSTANCE, LPVOID),  # LPVOID: takes MAKEINTRESOURCE ids
         "GetSystemMetrics": (INT, INT),
+        "SystemParametersInfoW": (BOOL, UINT, UINT, LPVOID, UINT),
+        "SendInput": (UINT, UINT, POINTER(INPUT), INT),
+        "GetCursorPos": (BOOL, POINTER(POINT)),
+        "SetCursorPos": (BOOL, INT, INT),
+        "WindowFromPoint": (HWND, POINT),
+        "GetAncestor": (HWND, HWND, UINT),
         "GetDC": (HDC, HWND),
         "ReleaseDC": (INT, HWND, HDC),
     },
@@ -198,7 +204,12 @@ def check(ok: T, what: str) -> T:
     naming the call and the Windows error it set."""
     if ok:
         return ok
+    raise error(what)
+
+
+def error(what: str) -> BackendError:
+    """BackendError naming a call that failed just now and the Windows error it set."""
     code = ctypes.get_last_error()
     if not code:
-        raise BackendError(f"{what} failed")
-    raise BackendError(f"{what} failed: {ctypes.FormatError(code).strip()} (error {code})")
+        return BackendError(f"{what} failed")
+    return BackendError(f"{what} failed: {ctypes.FormatError(code).strip()} (error {code})")
