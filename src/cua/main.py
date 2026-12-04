@@ -102,6 +102,7 @@ def _run_with_win_ui(server: Any, rt: Runtime, settings: Settings) -> None:
     try:
         server.run()
     finally:
+        rt.held.release_all()  # at once: stopping the UI thread may take a moment
         ui.stop()
 
 

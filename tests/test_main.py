@@ -171,3 +171,20 @@ def test_main_starts_win_ui_when_controlling(win_main):
 def test_a_view_only_server_on_windows_has_no_tray_icon_or_hotkey(win_main):
     assert win_main(controls=False) == ["stdio"]
     assert WinUIStub.events == []
+
+
+def test_windows_releases_held_input_before_the_tray_icon_stops(monkeypatch, win_main):
+    """Stopping the UI may take up to 2 s; held keys go up at once, as on the Mac."""
+    real_build = entry.build_server
+
+    def build(*args, **kwargs):
+        server, rt = real_build(*args, **kwargs)
+        rt.held.press("key", "shift", lambda: None)  # what the server held when stdin closed
+        return server, rt
+
+    monkeypatch.setattr(entry, "build_server", build)
+    held_at_stop = []
+    monkeypatch.setattr(WinUIStub, "stop", lambda self: held_at_stop.append(
+        self.control.held.held()))
+    win_main(controls=True)
+    assert held_at_stop == [[]]
