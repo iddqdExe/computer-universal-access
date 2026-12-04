@@ -396,9 +396,12 @@ class TargetApp:
         return next(w for w in backend.list_windows() if w.title == title)
 
     def bring_to_front(self, backend, timeout: float = 5.0) -> None:
+        """Until its first window is the active one: the front app switches some 40 ms before
+        the window is on top of the others."""
         deadline = time.monotonic() + timeout
-        backend.focus_window(self.window(backend, 1, timeout).id)
-        while front_pid() != self.proc.pid:
+        w = self.window(backend, 1, timeout)
+        backend.focus_window(w.id)
+        while not _is_active(backend, self.proc.pid, w.id):
             assert time.monotonic() < deadline, "target app did not come to the front"
             pump(0.05)
 
@@ -413,6 +416,13 @@ def pad_center(w) -> tuple[float, float]:
 
     x, y, width, height = PAD
     return w.bounds.x + x + width / 2, w.bounds.y + w.bounds.height - (y + height / 2)
+
+
+def _is_active(backend, pid: int, window_id: str) -> bool:
+    if front_pid() != pid:
+        return False
+    front = backend.front_window()
+    return front is not None and front.window is not None and front.window.id == window_id
 
 
 def wait_front(pid: int, timeout: float = 3.0) -> None:
