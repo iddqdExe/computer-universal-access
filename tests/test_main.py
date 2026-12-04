@@ -64,6 +64,7 @@ def test_sigterm_leaves_the_sleep_hold_to_the_os(monkeypatch, tmp_path):
     monkeypatch.setattr(entry, "InstanceLock", StubLock)
     handlers: list = []
     monkeypatch.setattr(entry, "watch_sigterm", handlers.append)
+    monkeypatch.setattr(entry, "sys", SimpleNamespace(platform="darwin"))  # watched off Windows
 
     class Exited(BaseException):
         pass
