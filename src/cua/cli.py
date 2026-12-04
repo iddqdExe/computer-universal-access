@@ -1,4 +1,5 @@
-"""Command line: `cua-mcp` serves MCP over stdio; `cua-mcp hand-back` runs a Claude Code hook.
+"""Command line: `cua-mcp` serves MCP over stdio; `cua-mcp hand-back` runs a Claude Code hook;
+`cua-mcp selftest` checks the Windows backend end to end and writes a report folder.
 
 The hook runs on every turn of every session, so its path imports nothing heavy (no MCP SDK)
 and builds a backend only for a session that has a hand-back marker.
@@ -54,10 +55,35 @@ def hand_back_main(stdin: TextIO | None = None) -> None:
         log(f"hand-back: {exc!r}")
 
 
+def selftest_main(argv: list[str]) -> int:
+    import argparse
+    from datetime import datetime
+    from pathlib import Path
+
+    parser = argparse.ArgumentParser(
+        prog="cua-mcp selftest",
+        description="Check the Windows backend end to end and write a report folder to send "
+                    "back. It moves the mouse and types into a test window of its own.")
+    parser.add_argument("--yes", action="store_true",
+                        help="start without asking; skip the check that needs a person (CI)")
+    parser.add_argument("--out", type=Path,
+                        help="the report folder (default: cua-selftest-<date>-<time> here)")
+    parser.add_argument("--full-screens", action="store_true",
+                        help="also save a screenshot of every monitor (they show everything "
+                             "on screen)")
+    args = parser.parse_args(argv)
+    out = args.out or Path(f"cua-selftest-{datetime.now():%Y%m%d-%H%M%S}")
+    from .win import selftest
+
+    return selftest.run(out, args.yes, args.full_screens)
+
+
 def main() -> None:
     if sys.argv[1:2] == ["hand-back"]:
         hand_back_main()
         return
+    if sys.argv[1:2] == ["selftest"]:
+        sys.exit(selftest_main(sys.argv[2:]))
     from .main import main as serve
 
     serve()

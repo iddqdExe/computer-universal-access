@@ -24,3 +24,27 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.2
       - run: uv sync
       - run: uv run --with pytest-github-actions-annotate-failures pytest -m live tests/win/live -v
+
+  selftest:
+    needs: live
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: uv sync
+      - run: uv run cua-mcp selftest --yes --full-screens --out report
+      # job logs and artifacts need a login; annotations are read without one
+      - name: Failed checks as annotations
+        if: always() && hashFiles('report/report.json') != ''
+        env:
+          PYTHONUTF8: "1"  # a detail may hold Cyrillic; the runner reads commands as UTF-8
+        run: >-
+          uv run python -c "import json, pathlib; from cua.win.selftest import annotations;
+          report = json.loads(pathlib.Path('report/report.json').read_text(encoding='utf-8'));
+          print(*annotations(report), sep=chr(10))"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: report
+          path: report
