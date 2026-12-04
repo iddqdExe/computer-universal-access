@@ -92,3 +92,17 @@ def test_action_screenshot_shows_a_change_that_starts_late(runtime, target):
     assert target.next_line(0.1) == "changed"  # before the tool answered
     fresh = call(runtime, "screenshot", {})
     assert screen_still(_image(r.content[2]), _image(fresh.content[1]))
+
+
+def test_a_click_after_a_window_screenshot_shows_the_window_again(runtime, target):
+    first = call(runtime, "screenshot", {"window": _target_window(runtime, target).id})
+    assert not first.is_error, first.content[0].text
+    btn = next(e for e in runtime.backend.ui_tree("window", True, 300)
+               if e.name == target.button_title)
+    x, y = runtime.last_space["frame"].from_global(btn.bounds.x + btn.bounds.width / 2,
+                                                    btn.bounds.y + btn.bounds.height / 2)
+    r = call(runtime, "click", {"x": x, "y": y})
+    assert not r.is_error, r.content[0].text
+    assert target.next_line(3) == "pressed"
+    assert r.content[1].text.startswith(f'window "{target.title}"'), r.content[1].text
+    assert _image(r.content[2]).size == _image(first.content[1]).size

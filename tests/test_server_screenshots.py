@@ -308,3 +308,12 @@ async def test_window_mode_reports_the_action_when_the_screenshot_fails(server, 
         r = await c.call_tool("key", {"combo": "a"})
     assert not r.is_error and text(r).startswith("Pressed a")
     assert caption(r).startswith("screenshot failed: capture failed")
+
+
+async def test_instructions_describe_window_mode():
+    from cua.server import INSTRUCTIONS
+
+    flat = " ".join(INSTRUCTIONS.split())
+    assert 'screenshot="display"' in flat and "shows that window again" in flat
+    assert "Working in one window" in flat and "keep showing it" in flat
+    assert "scale=0.5" in flat

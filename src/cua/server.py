@@ -97,8 +97,12 @@ region [x, y, width, height] in pixels of a display (or "all") screenshot,
 never of a window or region image; detail="high" gives full sharpness for small text.
 After a window or region screenshot, actions without display take that image's pixels; for
 coordinates from a display screenshot, ui_tree, list_windows or cursor_position, pass display=N.
-Action tools return a fresh screenshot of the whole display unless screenshot=false, so the
-next actions take display pixels again.
+Action tools return a fresh screenshot unless screenshot=false. After a window screenshot it
+shows that window again, in its pixels, while that window stays in front; otherwise, or with
+screenshot="display", it shows the whole display and the next actions take display pixels again.
+Working in one window, especially a small one, screenshot that window (detail="high" for small
+text): it costs less than the display, and the actions after it keep showing it.
+scale=0.5 gives a cheaper overview screenshot of a display.
 Action results name the app and window that got the input, e.g. → Finder "Documents".
 A click on a window that is not active brings it to the front first (not with cmd), so the
 click is not lost.
