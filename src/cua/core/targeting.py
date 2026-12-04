@@ -15,7 +15,7 @@ from .control import Control
 RAISE_WAIT_S = 1.0  # longest wait for a raised window to become active
 POLL_S = 0.05
 SHEET_CENTRE_TOLERANCE = 2.0  # points: a sheet is centred on its window
-SHEET_TOP_MAX = 150.0  # points: a sheet hangs just below its window's title bar and toolbar
+SHEET_TOP_MAX = 250.0  # points: a sheet hangs below its window's title bar and toolbar
 
 
 class WrongTarget(Exception):
@@ -47,10 +47,11 @@ def pointer_receiver(backend: Backend, gx: float, gy: float) -> AppWindow | None
 
 
 def _sheet_of(w: WindowInfo, tw: WindowInfo) -> bool:
-    """Shaped like a sheet of tw: untitled, centred on it, its top edge just below tw's top.
-    A sheet may be wider or taller than a small window, so it need not lie inside it."""
+    """Shaped like a sheet of tw: centred on it, its top edge a little below tw's top. A sheet
+    may have a title ("Save") and may be wider or taller than a small window, so neither the
+    title nor lying inside the window decides it."""
     centre, target_centre = w.bounds.x + w.bounds.width / 2, tw.bounds.x + tw.bounds.width / 2
-    return (not w.title and abs(centre - target_centre) <= SHEET_CENTRE_TOLERANCE
+    return (abs(centre - target_centre) <= SHEET_CENTRE_TOLERANCE
             and 0 <= w.bounds.y - tw.bounds.y <= SHEET_TOP_MAX)
 
 
