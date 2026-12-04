@@ -51,6 +51,7 @@ _WM_RUN = 0x8000  # WM_APP: wParam is an index into COMMANDS
 _WM_FIND_DIALOG = 0x8001  # wParam counts the attempts
 _EM_GETFIRSTVISIBLELINE = 0x00CE
 _SW_SHOW, _SWP_NOZORDER, _SWP_NOACTIVATE = 5, 0x0004, 0x0010
+_DWMWA_TRANSITIONS_FORCEDISABLED = 3
 _SM_CXSCREEN, _SM_CYSCREEN = 0, 1
 _COLOR_BTNFACE, _DEFAULT_GUI_FONT, _IDC_ARROW, _MB_OK, _GW_OWNER = 15, 17, 32512, 0, 4
 _CLASS = "cua-test-window"
@@ -96,9 +97,14 @@ class _Window:
             self._controls[name] = control
         memo = "\r\n".join(f"line {n}" for n in range(1, MEMO_LINES + 1))
         api.check(user32.SetWindowTextW(self._controls["memo"], memo), "SetWindowTextW")
+        # no fade-in, and wait for the screen to show it: on screen once "ready" is printed
+        no_transitions = api.BOOL(1)
+        api.dwmapi.DwmSetWindowAttribute(self.hwnd, _DWMWA_TRANSITIONS_FORCEDISABLED,
+                                         byref(no_transitions), sizeof(no_transitions))
         user32.ShowWindow(self.hwnd, _SW_SHOW)
         user32.UpdateWindow(self.hwnd)
         user32.SetForegroundWindow(self.hwnd)
+        api.dwmapi.DwmFlush()
 
     def _place(self, x: int | None, y: int | None) -> None:
         """Size the window for a CLIENT_SIZE client area and move it to (x, y) or centre it."""

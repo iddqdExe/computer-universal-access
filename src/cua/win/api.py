@@ -26,6 +26,7 @@ BYTE = ctypes.c_uint8
 WORD = ctypes.c_uint16
 DWORD = ctypes.c_uint32
 LONG = ctypes.c_int32
+HRESULT = LONG
 ULONG_PTR = ctypes.c_size_t
 LONG_PTR = ctypes.c_ssize_t
 WPARAM = ULONG_PTR
@@ -167,7 +168,10 @@ _PROTOTYPES: dict[str, dict[str, tuple[Any, ...]]] = {
         "GetModuleHandleW": (HMODULE, LPCWSTR),
     },
     "shell32": {},
-    "dwmapi": {},
+    "dwmapi": {
+        "DwmSetWindowAttribute": (HRESULT, HWND, DWORD, LPVOID, DWORD),
+        "DwmFlush": (HRESULT,),
+    },
     "shcore": {},
     "advapi32": {},
 }
