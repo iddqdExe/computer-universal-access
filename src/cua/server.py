@@ -81,6 +81,7 @@ NO_DISPLAY_MESSAGE = ("No display is active: it may be asleep or the screen lock
 STILL_WAIT_S = 1.5  # longest an action screenshot waits for animations to end
 STILL_SPAN_S = 0.3  # the screen must stay unchanged this long: a change may start late
 MAX_PNG_BYTES = 2_000_000  # larger detail="high" images go out as a fine JPEG instead
+MIN_SCALE, MAX_SCALE = 0.25, 1.0  # screenshot(scale=...): a smaller overview image
 STILL_GAP_S = 0.05  # pause between those captures, so fast captures do not spin a core
 
 INSTRUCTIONS = """\
@@ -125,10 +126,9 @@ def _n(v: float) -> int | float:
     return int(v) if float(v).is_integer() else round(v, 1)
 
 
-def _notch_text(d: Display, fingerprint: str) -> str:
+def _notch_text(d: Display, space: ImageSpace) -> str:
     if d.notch is None:
         return ""
-    space = space_for_display(d, fingerprint)
     x0, _ = space.from_global(d.notch.x, d.notch.y)
     x1, _ = space.from_global(d.notch.x + d.notch.width, d.notch.y)
     return f", camera notch in the menu bar at x {round(x0)}-{round(x1)} of its screenshots"
@@ -172,6 +172,7 @@ class Runtime:
     frame_home: int | None = None  # display of the last window or region screenshot
     frame_base: Target | None = None  # screenshot a region of it was taken in (window: home)
     elements: dict[str, UIElement] = field(default_factory=dict)
+    scales: dict[SpaceKey, float] = field(default_factory=dict)  # kept per screenshot kind
     action_lock: threading.Lock = field(default_factory=threading.Lock)
     handback: HandBack | None = None  # brings the Claude window forward (controlling only)
 
@@ -195,6 +196,13 @@ class Runtime:
             return self.frame_home
         return self.last_target if isinstance(self.last_target, int) else None
 
+    def display_space(self, d: Display, fp: str) -> ImageSpace:
+        return space_for_display(d, fp, self.scales.get(d.index, 1.0))
+
+    def scale_note(self, key: SpaceKey) -> str:
+        scale = self.scales.get(key, 1.0)
+        return f" (scale {scale:g})" if scale != 1.0 else ""
+
     def active_displays(self) -> list[Display]:
         ds = self.backend.displays()
         if not ds:  # macOS lists no display while it sleeps
@@ -211,8 +219,8 @@ class Runtime:
                 raise ToolError(LAYOUT_CHANGED)
             return cached, ds
         if target == "all":
-            return space_for_all(ds, fp), ds
-        return space_for_display(self._display(ds, target), fp), ds
+            return space_for_all(ds, fp, self.scales.get("all", 1.0)), ds
+        return self.display_space(self._display(ds, target), fp), ds
 
     def point(
         self, x: float, y: float, display: SpaceKey | None, press: bool = False
@@ -238,7 +246,7 @@ class Runtime:
         on = _containing(displays, rect.x + rect.width / 2, rect.y + rect.height / 2)
         if on is None:
             return "off-screen"
-        space = space_for_display(on, fp)
+        space = self.display_space(on, fp)
         x0, y0 = space.from_global(rect.x, rect.y)
         x1, y1 = space.from_global(rect.x + rect.width, rect.y + rect.height)
         return f"display {on.index} ({round(x0)},{round(y0)},{round(x1 - x0)},{round(y1 - y0)})"
@@ -287,18 +295,18 @@ class Runtime:
         if frames is None or [d for d, _ in frames] != wanted:
             frames = self.frames(target)
         if target == "all":
-            space = space_for_all(ds, fp)
+            space = space_for_all(ds, fp, self.scales.get("all", 1.0))
             img = composite(frames, space)
             label = f"all {len(ds)} displays"
         else:
             d, raw = frames[0]
-            space = space_for_display(d, fp)
+            space = self.display_space(d, fp)
             img = downscale(raw, (space.image_width, space.image_height))
             label = f'display {d.index} "{d.name}"'
         self.last_space[target] = space
         self.last_target = target
-        text = (f"{label}, image {space.image_width}x{space.image_height}, "
-                f"{self._cursor(space)}{note}")
+        text = (f"{label}, image {space.image_width}x{space.image_height}"
+                f"{self.scale_note(target)}, {self._cursor(space)}{note}")
         return [text, Image(data=encode_jpeg(img), format="jpeg")]
 
     def shot_frame(
@@ -309,7 +317,7 @@ class Runtime:
         the caption's label and note; base: the screenshot a region was given in."""
         ds = self.active_displays()
         fp = layout_fingerprint(ds)
-        space = space_for_frame(region, ds, fp, detail)
+        space = space_for_frame(region, ds, fp, detail, self.scales.get("frame", 1.0))
         home = home_display(space.region, ds).index
         touched = [d for d in ds if space.region.overlaps(d.bounds)]
         img = composite([(d, self.backend.capture(d)) for d in touched], space)
@@ -318,8 +326,9 @@ class Runtime:
         self.frame_home = home
         self.frame_base = home if base is None else base
         label, note = describe(home, space)
-        text = (f"{label}, image {space.image_width}x{space.image_height}, "
-                f"{self._cursor(space)}{note}; actions without display use this image's pixels")
+        text = (f"{label}, image {space.image_width}x{space.image_height}"
+                f"{self.scale_note('frame')}, {self._cursor(space)}{note}; "
+                "actions without display use this image's pixels")
         if detail == "high":  # sharp text matters more than size here
             png = encode_png(img)
             if len(png) <= MAX_PNG_BYTES:
@@ -482,7 +491,7 @@ def build_server(
                 f'{d.index}: "{d.name}" {pw}x{ph}px, origin ({_n(b.x)},{_n(b.y)}), '
                 f"{_n(b.width)}x{_n(b.height)} logical, scale {d.scale:g}"
                 + (", primary" if d.is_primary else "")
-                + _notch_text(d, fp)
+                + _notch_text(d, rt.display_space(d, fp))
             )
         return "\n".join(lines)
 
@@ -490,12 +499,21 @@ def build_server(
     def screenshot(
         display: Target | None = None, window: str | int | None = None,
         region: Annotated[list[float], Field(min_length=4, max_length=4)] | None = None,
-        detail: Detail = "normal",
+        detail: Detail = "normal", scale: float = 1.0,
     ) -> list[Any]:
         """Screenshot a display (default: the one of your last screenshot, else 1), "all"
         displays, one window (an id from list_windows or an app name) or a region
         [x, y, width, height] in pixels of a display screenshot. detail="high" shows a window
-        or region at full sharpness. You can click in the pixels of any of these."""
+        or region at full sharpness. scale (0.25..1.0) gives a smaller, cheaper overview; it is
+        kept for the screenshots after your actions until you take this kind again. You can
+        click in the pixels of any of these."""
+        if not MIN_SCALE <= scale <= MAX_SCALE:
+            raise ToolError(f"scale must be between {MIN_SCALE} and {MAX_SCALE}, got {scale:g}.")
+        if scale != 1.0 and detail == "high":
+            raise ToolError('Pass scale or detail="high", not both.')
+        key: SpaceKey = ("frame" if window is not None or region is not None
+                         else display if display is not None else rt.default_target())
+        rt.scales[key] = scale
         if window is not None:
             if display is not None or region is not None:
                 raise ToolError("Pass window alone, without display or region.")
@@ -556,7 +574,7 @@ def build_server(
         on = _containing(ds, gx, gy)
         if on is None:
             return f"cursor at global ({_n(gx)}, {_n(gy)}), not on any display"
-        space = space_for_display(on, layout_fingerprint(ds))
+        space = rt.display_space(on, layout_fingerprint(ds))
         x, y = space.from_global(gx, gy)
         return f"display {on.index}: ({round(x)}, {round(y)})"
 
