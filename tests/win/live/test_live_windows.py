@@ -1,8 +1,10 @@
 """Live windows: the test window in the window list, under a point and in front, focus brought
-back to it from a second test window on top, a dialog it owns, and the taskbar as a shell window.
+back to it from a second test window on top and from the taskbar (minimized), a dialog it owns,
+and the taskbar as a shell window.
 
-The only input sent is the unassigned key focus_window may press while the second test window
-is the active window on top (require_front)."""
+The only input sent is the unassigned key focus_window may press: while the second test window
+is the active window on top (require_front), or while the test window is minimized; no program
+uses that key."""
 
 import ctypes
 import time
@@ -17,6 +19,7 @@ from .helpers import require_front, unmet
 pytestmark = pytest.mark.live
 
 WM_CLOSE = 0x0010
+SW_MINIMIZE = 6
 WAIT_S = 3.0  # a window may be shown, or come to the front, a moment later
 TITLE_BAR_MAX = 60  # pixels at 96 DPI
 
@@ -93,6 +96,19 @@ def test_focus_window_brings_target_back(backend, target):
         assert id_under(backend, patch) == wanted  # on top of the second window again
     finally:
         second.close()
+
+
+def test_focus_window_restores_a_minimized_window(backend, target):
+    """ShowWindowAsync restores it, and focus_window waits for that before it brings the window
+    forward: the window is restored when focus_window returns."""
+    hwnd = target.hwnd
+    api.user32.ShowWindow(hwnd, SW_MINIMIZE)  # the test window's own process answers at once
+    assert eventually(lambda: bool(api.user32.IsIconic(hwnd)), bool), "it was not minimized"
+    backend.focus_window(str(hwnd))
+    assert not api.user32.IsIconic(hwnd)
+    wanted = str(hwnd)
+    assert eventually(lambda: front_id(backend), lambda i: i == wanted) == wanted
+    require_front(backend, target)  # where it was, on top where input goes
 
 
 def test_dialog_is_owned_by_target(backend, target):

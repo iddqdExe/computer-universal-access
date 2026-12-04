@@ -17,6 +17,7 @@ from cua.win.windows import RawWindow, layer_of, to_info
 OWN = os.getpid()
 TOPMOST, TOOL, LAYERED, TRANSPARENT = 0x8, 0x80, 0x80000, 0x20
 SW_RESTORE, KEYUP, UNASSIGNED_VK = 9, 0x2, 0xE8
+HWND_TOP, SWP_NOSIZE, SWP_NOMOVE, SWP_ASYNCWINDOWPOS = 0, 0x1, 0x2, 0x4000
 CORE_WINDOW = "Windows.UI.Core.CoreWindow"
 NO_WINDOW = r"^No window with id {}; call list_windows for current ids\.$"
 
@@ -105,6 +106,7 @@ class FakeDesk:
         self.attached = False
         self.fail_attached = ""  # the name of a call that raises while input is attached
         self.accept_input = True
+        self.hung: set[int] = set()  # windows whose thread does not answer (IsHungAppWindow)
 
     def add(self, hwnd, pid=10, cls="Notepad", title="", frame=(0, 0, 100, 100), *,
             visible=True, cloaked=False, ex_style=0, owner=None, window_rect=None,
@@ -193,9 +195,16 @@ class FakeDesk:
     def IsIconic(self, hwnd):
         return int(self.windows[hwnd]["iconic"])
 
-    def ShowWindow(self, hwnd, command):
-        self._call("ShowWindow", hwnd, command)
+    # No ShowWindow or BringWindowToTop: they wait for the window's thread, which a hung app
+    # never lets go of; a call to either fails a test here.
+    def ShowWindowAsync(self, hwnd, command):
+        self._call("ShowWindowAsync", hwnd, command)
+        if command == SW_RESTORE and hwnd not in self.hung:  # a hung app restores nothing
+            self.windows[hwnd]["iconic"] = False
         return 1
+
+    def IsHungAppWindow(self, hwnd):
+        return int(hwnd in self.hung)
 
     def SetForegroundWindow(self, hwnd):
         self._call("SetForegroundWindow", hwnd)
@@ -205,8 +214,8 @@ class FakeDesk:
         self.foreground = hwnd
         return 1
 
-    def BringWindowToTop(self, hwnd):
-        self._call("BringWindowToTop", hwnd)
+    def SetWindowPos(self, hwnd, after, x, y, cx, cy, flags):
+        self._call("SetWindowPos", hwnd, after, x, y, cx, cy, flags)
         return 1
 
     def AttachThreadInput(self, thread, to, attach):
@@ -247,8 +256,8 @@ def desk(fake_dll, monkeypatch):
         "EnumWindows", "EnumChildWindows", "GetWindowThreadProcessId", "GetClassNameW",
         "GetWindowTextLengthW", "GetWindowTextW", "GetWindowRect", "IsWindowVisible",
         "GetWindowLongW", "GetWindow", "WindowFromPoint", "GetAncestor", "GetForegroundWindow",
-        "GetShellWindow", "IsWindow", "IsIconic", "ShowWindow", "SetForegroundWindow",
-        "BringWindowToTop", "AttachThreadInput", "SendInput")})
+        "GetShellWindow", "IsWindow", "IsIconic", "ShowWindowAsync", "IsHungAppWindow",
+        "SetForegroundWindow", "SetWindowPos", "AttachThreadInput", "SendInput")})
     fake_dll("dwmapi", DwmGetWindowAttribute=d.DwmGetWindowAttribute)
     fake_dll("kernel32", GetCurrentThreadId=d.GetCurrentThreadId)
     d.named = []  # pids process_names was asked about
@@ -403,7 +412,17 @@ def test_focus_window_of_no_window_fails(desk, window_id):
 def test_focus_window_restores_a_minimized_window_and_makes_it_the_foreground(desk):
     desk.add(2, iconic=True)
     windows.focus_window("2")
-    assert desk.calls == [("ShowWindow", 2, SW_RESTORE), ("SetForegroundWindow", 2)]
+    assert desk.calls == [("ShowWindowAsync", 2, SW_RESTORE), ("SetForegroundWindow", 2)]
+    assert not desk.windows[2]["iconic"]
+
+
+def test_a_minimized_window_of_a_hung_app_keeps_focus_window_waiting_only_a_moment(
+        desk, monkeypatch):
+    monkeypatch.setattr(windows, "RESTORE_WAIT_S", 0.05)
+    desk.add(2, iconic=True)
+    desk.hung = {2}
+    windows.focus_window("2")  # returns: ShowWindowAsync does not wait for the app
+    assert desk.calls == [("ShowWindowAsync", 2, SW_RESTORE), ("SetForegroundWindow", 2)]
 
 
 def test_focus_window_presses_an_unassigned_key_when_windows_refuses(desk):
@@ -429,12 +448,24 @@ def test_focus_window_borrows_the_foreground_threads_input_last(desk):
         ("SetForegroundWindow", 2),
         ("AttachThreadInput", THIS_THREAD, 55, True),
         ("SetForegroundWindow", 2),
-        ("BringWindowToTop", 2),
+        ("SetWindowPos", 2, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_ASYNCWINDOWPOS),
         ("AttachThreadInput", THIS_THREAD, 55, False),
     ]
 
 
-@pytest.mark.parametrize("call", ["SetForegroundWindow", "BringWindowToTop"])
+@pytest.mark.parametrize("hung", [3, 2], ids=["the foreground window", "the window"])
+def test_focus_window_never_borrows_the_input_of_a_hung_app(desk, hung):
+    """Sharing a hung thread's input state could block this thread; wait_active reports the
+    window that did not come."""
+    desk.add(2)
+    desk.add(3, pid=20, thread=55)
+    desk.foreground, desk.refuse, desk.hung = 3, 2, {hung}
+    windows.focus_window("2")
+    assert [c[0] for c in desk.calls] == ["SetForegroundWindow", "SendInput",
+                                          "SetForegroundWindow"]
+
+
+@pytest.mark.parametrize("call", ["SetForegroundWindow", "SetWindowPos"])
 def test_focus_window_always_detaches_the_input(desk, call):
     desk.add(2)
     desk.add(3, pid=20, thread=55)
@@ -450,7 +481,7 @@ def test_focus_window_attaches_to_no_thread_without_a_foreground_window(desk):
     windows.focus_window("2")
     assert [c[0] for c in desk.calls] == ["SetForegroundWindow", "SendInput",
                                           "SetForegroundWindow", "SetForegroundWindow",
-                                          "BringWindowToTop"]
+                                          "SetWindowPos"]
 
 
 def test_win_backend_lists_windows_and_focuses_them(fake_dll, monkeypatch):

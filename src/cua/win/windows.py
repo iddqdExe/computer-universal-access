@@ -13,6 +13,7 @@ from __future__ import annotations
 import contextlib
 import math
 import os
+import time
 from collections.abc import Callable
 from ctypes import byref, create_unicode_buffer, sizeof
 from dataclasses import dataclass
@@ -31,6 +32,9 @@ DESKTOP_CLASSES = frozenset({"Progman", "WorkerW"})
 UWP_FRAME_CLASS = "ApplicationFrameWindow"
 UNASSIGNED_VK = 0xE8  # a key no keyboard layout and no program uses
 _GW_OWNER, _GA_ROOT, _GWL_EXSTYLE, _SW_RESTORE = 4, 2, -20, 9
+_HWND_TOP, _SWP_NOSIZE, _SWP_NOMOVE, _SWP_ASYNCWINDOWPOS = 0, 0x0001, 0x0002, 0x4000
+RESTORE_WAIT_S = 0.5  # an app that answers restores its window within milliseconds
+_POLL_S = 0.01
 _DWMWA_EXTENDED_FRAME_BOUNDS, _DWMWA_CLOAKED = 9, 14
 _S_OK = 0
 _CLASS_CHARS = 257  # the longest class name and its terminating null
@@ -138,13 +142,20 @@ def focus_window(window_id: str) -> None:
     Windows lets only the process that got the last input change the foreground window. If it
     refuses, an unassigned key is pressed (that input is this process's) and it is asked again;
     then this thread shares the input state of the foreground window's thread for a moment.
-    Whether the window came forward, the caller checks (wait_active)."""
+    Whether the window came forward, the caller checks (wait_active).
+
+    No call waits on the window's app, so a hung app cannot hold the server up (this runs under
+    the action lock, and the hand-back may run it at the start of any tool call): the restore
+    and the raise are posted to the app's thread (ShowWindowAsync, SWP_ASYNCWINDOWPOS), the
+    restore is waited for RESTORE_WAIT_S at most, and the input state of a hung app's thread
+    (IsHungAppWindow) is never shared."""
     user32 = api.user32
     hwnd = int(window_id) if window_id.isdecimal() else 0
     if not 0 < hwnd < 1 << 64 or not user32.IsWindow(hwnd):
         raise BackendError(f"No window with id {window_id}; call list_windows for current ids.")
     if user32.IsIconic(hwnd):
-        user32.ShowWindow(hwnd, _SW_RESTORE)
+        user32.ShowWindowAsync(hwnd, _SW_RESTORE)
+        _wait_restored(hwnd)
     if user32.SetForegroundWindow(hwnd):
         return
     with contextlib.suppress(BackendError):  # a key that does not go in leaves it as it was
@@ -152,15 +163,26 @@ def focus_window(window_id: str) -> None:
     if user32.SetForegroundWindow(hwnd):
         return
     front = user32.GetForegroundWindow()
+    if user32.IsHungAppWindow(hwnd) or (front and user32.IsHungAppWindow(front)):
+        return
     theirs = user32.GetWindowThreadProcessId(front, None) if front else 0
     mine = api.kernel32.GetCurrentThreadId()
     attached = bool(theirs and theirs != mine and user32.AttachThreadInput(mine, theirs, True))
     try:
         user32.SetForegroundWindow(hwnd)
-        user32.BringWindowToTop(hwnd)
+        user32.SetWindowPos(hwnd, _HWND_TOP, 0, 0, 0, 0,
+                            _SWP_NOMOVE | _SWP_NOSIZE | _SWP_ASYNCWINDOWPOS)
     finally:
         if attached:
             user32.AttachThreadInput(mine, theirs, False)
+
+
+def _wait_restored(hwnd: int) -> None:
+    """Until the window is no longer minimized, RESTORE_WAIT_S at most; IsIconic reads a style
+    bit and asks the app nothing."""
+    deadline = time.monotonic() + RESTORE_WAIT_S
+    while api.user32.IsIconic(hwnd) and time.monotonic() < deadline:
+        time.sleep(_POLL_S)
 
 
 def _info(raw: RawWindow, app: str, exe: str) -> WindowInfo:
