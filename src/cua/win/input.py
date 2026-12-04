@@ -83,6 +83,9 @@ class Input:
         self._buttons: set[str] = set()
         self._state_path = state_path  # None: the temp folder's, asked at each write
         self._recorded: tuple[frozenset[str], frozenset[str]] = (frozenset(), frozenset())
+        # moves SendInput landed off their pixel, which SetCursorPos put right (the selftest
+        # reports it: a wrong normalization shows only here)
+        self.corrected = 0
 
     def held_modifiers(self) -> set[str]:
         with self._lock:
@@ -106,6 +109,7 @@ class Input:
         nx, ny = normalize_absolute(*target, _virtual_desk())
         _send([_mouse(_MOVE | _ABSOLUTE | _VIRTUALDESK, nx, ny)])
         if _settled(start, target) != target:
+            self.corrected += 1
             api.check(api.user32.SetCursorPos(*target), "SetCursorPos")
 
     def mouse_button(

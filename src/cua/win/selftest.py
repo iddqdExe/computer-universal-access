@@ -698,7 +698,9 @@ def check_windows(ctx: Context) -> str:
 
 def check_mouse(ctx: Context) -> str:
     """The pointer lands on the exact pixel: in the test window, and at the centre of every
-    other display (a move only: nothing is clicked there)."""
+    other display (a move only: nothing is clicked there). SetCursorPos puts right a move
+    SendInput lands off its pixel, so the detail counts those: they tell of a wrong
+    normalization."""
     _front(ctx)
     c = _rect(ctx, "client")
     right, bottom = int(c.x + c.width) - 3, int(c.y + c.height) - 3
@@ -706,14 +708,20 @@ def check_mouse(ctx: Context) -> str:
               (int(c.x) + 2, bottom), (right, bottom)]
     others = [d for d in ctx.backend.displays() if not d.bounds.contains(*_centre(c))]
     points += [_centre(d.bounds) for d in others]
-    missed = []
+    missed, corrected = [], []
+    moves = ctx.backend._input  # what SetCursorPos corrected
     for x, y in points:
+        before = moves.corrected
         ctx.backend.mouse_move(x, y)
+        if moves.corrected != before:
+            corrected.append(f"({x}, {y})")
         at = ctx.backend.cursor()
         if at != (x, y):
             missed.append(f"({x}, {y}) -> ({at[0]:g}, {at[1]:g})")
     _expect(not missed, f"{len(missed)} of {len(points)} moves missed: {'; '.join(missed)}")
-    return f"{len(points)} points on {len(others) + 1} display(s), each exact"
+    where = f": {', '.join(corrected)}" if corrected else ""
+    return (f"{len(points)} points on {len(others) + 1} display(s), each exact; SetCursorPos "
+            f"corrected {len(corrected)} of them{where}")
 
 
 def check_click(ctx: Context) -> str:

@@ -194,11 +194,13 @@ def test_mouse_move_is_an_absolute_move_on_the_virtual_desk(desk):
     assert i.cursor() == (-1000.0, 301.0)
 
 
-def test_a_move_that_lands_off_its_point_is_corrected(desk):
-    desk.miss = (1, -1)
+def test_a_move_that_lands_off_its_point_is_corrected_and_counted(desk):
     i = Input()
+    i.mouse_move(400, 200)
+    assert (desk.set_cursor, i.corrected) == ([], 0)
+    desk.miss = (1, -1)
     i.mouse_move(500, 300)
-    assert desk.set_cursor == [(500, 300)]
+    assert desk.set_cursor == [(500, 300)] and i.corrected == 1
     assert i.cursor() == (500.0, 300.0)
 
 

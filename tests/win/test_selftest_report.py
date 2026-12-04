@@ -363,3 +363,44 @@ def test_a_failed_release_of_what_a_dead_server_held_does_not_stop_the_selftest(
     assert system == {"released_held": []}
     assert "could not release what a server that died left held: OSError: the file is locked" in (
         capsys.readouterr().err)
+
+
+class Pointer:
+    """A backend whose moves land exactly, SendInput's alone or put right by SetCursorPos (at
+    the points in corrected_at), which Input counts."""
+
+    def __init__(self, corrected_at):
+        self._input = SimpleNamespace(corrected=0)
+        self.corrected_at = corrected_at
+        self.at = (0, 0)
+
+    def displays(self):
+        return [Display(1, "d1", "Display (100%)", Rect(0, 0, 800, 600), 1.0, True),
+                Display(2, "d2", "Display (150%)", Rect(800, 0, 800, 600), 1.0, False)]
+
+    def mouse_move(self, x, y):
+        if (x, y) in self.corrected_at:
+            self._input.corrected += 1
+        self.at = (x, y)
+
+    def cursor(self):
+        return float(self.at[0]), float(self.at[1])
+
+
+def mouse_context(tmp_path, monkeypatch, corrected_at):
+    monkeypatch.setattr(selftest, "_front", lambda ctx: None)
+    target = SimpleNamespace(rects={"client": CLIENT, "patch": Rect(380, 280, 40, 40)})
+    return selftest.Context(backend=Pointer(corrected_at), target=target, out=tmp_path,
+                            full_screens=False)
+
+
+def test_the_mouse_check_counts_the_moves_setcursorpos_corrected(tmp_path, monkeypatch):
+    """Each move ends on its pixel either way; how many SendInput missed is what tells of a
+    wrong normalization (on several monitors, say)."""
+    ctx = mouse_context(tmp_path, monkeypatch, corrected_at={(1200, 300), (102, 102)})
+    assert selftest.check_mouse(ctx) == (
+        "6 points on 2 display(s), each exact; SetCursorPos corrected 2 of them: (102, 102), "
+        "(1200, 300)")
+    ctx = mouse_context(tmp_path, monkeypatch, corrected_at=set())
+    assert selftest.check_mouse(ctx) == (
+        "6 points on 2 display(s), each exact; SetCursorPos corrected 0 of them")
