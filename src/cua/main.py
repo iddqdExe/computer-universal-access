@@ -95,6 +95,14 @@ def _run_with_appkit(server: Any, rt: Runtime, settings: Settings) -> None:
 def main() -> None:
     settings = load_settings()
     backend = _make_backend()
+    if backend.platform == "win32":  # a server that was killed may have left keys held
+        try:
+            released = backend.recover_held(Path(tempfile.gettempdir()))
+        except Exception as exc:  # recovery must not keep the server from starting
+            _log(f"could not release keys a previous server left held: {exc!r}")
+        else:
+            if released:
+                _log(f"released {', '.join(released)} left held by a previous server")
     lock = InstanceLock(Path(tempfile.gettempdir()) / LOCK_NAME)
     observer = not lock.acquire()
     if observer:

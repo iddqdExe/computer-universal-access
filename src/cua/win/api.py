@@ -249,6 +249,7 @@ _PROTOTYPES: dict[str, dict[str, tuple[Any, ...]]] = {
         "LoadCursorW": (HCURSOR, HINSTANCE, LPVOID),  # LPVOID: takes MAKEINTRESOURCE ids
         "GetSystemMetrics": (INT, INT),
         "SystemParametersInfoW": (BOOL, UINT, UINT, LPVOID, UINT),
+        "GetAsyncKeyState": (ctypes.c_int16, INT),
         "SendInput": (UINT, UINT, POINTER(INPUT), INT),
         "GetCursorPos": (BOOL, POINTER(POINT)),
         "SetCursorPos": (BOOL, INT, INT),
@@ -315,6 +316,7 @@ _PROTOTYPES: dict[str, dict[str, tuple[Any, ...]]] = {
         # LPCWSTR: the buffer it writes the path to; LPVOID: where the file name starts (NULL)
         "SearchPathW": (DWORD, LPCWSTR, LPCWSTR, LPCWSTR, DWORD, LPCWSTR, LPVOID),
         "GetProcessId": (DWORD, HANDLE),
+        "GetExitCodeProcess": (BOOL, HANDLE, POINTER(DWORD)),
     },
     "shell32": {
         "ShellExecuteExW": (BOOL, POINTER(SHELLEXECUTEINFOW)),

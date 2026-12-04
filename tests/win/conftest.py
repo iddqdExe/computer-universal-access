@@ -1,3 +1,4 @@
+import tempfile
 import types
 
 import pytest
@@ -21,3 +22,9 @@ def fake_dll(monkeypatch):
         return fake
 
     return install
+
+
+@pytest.fixture(autouse=True)
+def private_tempdir(monkeypatch, tmp_path):
+    """Input records the keys it holds in the temp folder; no test writes to the real one."""
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))

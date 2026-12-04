@@ -266,6 +266,9 @@ class _Client:
         self._presses = self._request(
             [available for _, available, _, _ in PRESSES] + [DEFAULT_ACTION])
 
+    def desktop_root(self) -> Any:
+        return self._automation.GetRootElement()
+
     def _request(self, properties: list[int] | tuple[int, ...]) -> Any:
         """A cache request: these properties of the element alone, fetched with it in one call."""
         request = self._automation.CreateCacheRequest()
@@ -340,6 +343,10 @@ class UIATree:
             if self._uia is None:
                 self._uia = _Client()
             return self._uia
+
+    def available(self) -> bool:
+        """Whether UI Automation works here: its client is made and answers for the desktop."""
+        return self._client().desktop_root() is not None
 
     def tree(
         self, scope: Literal["window", "app"], interactive_only: bool, max_elements: int

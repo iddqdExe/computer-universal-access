@@ -94,3 +94,34 @@ def test_main_does_not_watch_sigterm_on_windows(monkeypatch, started):
     monkeypatch.setattr(entry, "sys", SimpleNamespace(platform="win32"))
     started(controls=False)
     assert watched == []
+
+
+def test_main_releases_what_a_dead_server_left_held_on_windows(monkeypatch, started, tmp_path):
+    class WinLikeFake(MacLikeFake):
+        platform = "win32"
+        recovered: list = []
+
+        def recover_held(self, tempdir):
+            self.recovered.append(tempdir)
+            return ["shift"]
+
+    monkeypatch.setattr(entry, "_make_backend", WinLikeFake)
+    monkeypatch.setattr(entry.tempfile, "gettempdir", lambda: str(tmp_path))
+    started(controls=False)
+    assert WinLikeFake.recovered == [tmp_path]
+
+
+def test_a_failing_recovery_does_not_stop_the_server(monkeypatch, started):
+    class WinLikeFake(MacLikeFake):
+        platform = "win32"
+
+        def recover_held(self, tempdir):
+            raise OSError("denied")
+
+    monkeypatch.setattr(entry, "_make_backend", WinLikeFake)
+    assert started(controls=False) == ["stdio"]
+
+
+def test_main_does_not_recover_on_the_mac(started):
+    assert not hasattr(MacLikeFake, "recover_held")
+    assert started(controls=False) == ["stdio"]

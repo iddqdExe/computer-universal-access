@@ -8,14 +8,17 @@ Input also records the ones it holds, so a gesture can tell them from its own.
 
 from __future__ import annotations
 
+import logging
 import math
+import os
 import threading
 import time
 from ctypes import byref, sizeof
+from pathlib import Path
 
 from ..core.backend import MouseButton, ScrollPhase, ScrollUnit, Unsupported
 from ..core.geometry import Rect
-from . import api
+from . import api, heldstate
 from .keymap import KEYS, MODIFIER_NAMES
 
 WHEEL_DELTA = 120  # one notch of the wheel
@@ -33,6 +36,8 @@ _SM_VIRTUALSCREEN = (76, 77, 78, 79)  # SM_XVIRTUALSCREEN, SM_Y..., SM_CX..., SM
 _SPI_GETWHEELSCROLLLINES, _SPI_GETWHEELSCROLLCHARS = 0x0068, 0x006C
 _UNICODE_BATCH = 20  # UTF-16 units a SendInput call types
 _SETTLE_S = 0.05  # how long a move may take to show in GetCursorPos
+
+_log = logging.getLogger(__name__)
 
 
 def normalize_absolute(gx: float, gy: float, virtual: Rect) -> tuple[int, int]:
@@ -71,10 +76,12 @@ def wheel_delta(amount: float, unit: ScrollUnit, lines_per_notch: int) -> int:
 
 
 class Input:
-    def __init__(self) -> None:
+    def __init__(self, state_path: Path | None = None) -> None:
         self._lock = threading.Lock()
         self._mods: set[str] = set()
         self._buttons: set[str] = set()
+        self._state_path = state_path  # None: the temp folder's, asked at each write
+        self._recorded: tuple[frozenset[str], frozenset[str]] = (frozenset(), frozenset())
 
     def held_modifiers(self) -> set[str]:
         with self._lock:
@@ -111,6 +118,7 @@ class Input:
             with self._lock:
                 _send([_mouse(flag)])
                 self._buttons.add(button)
+                self._record_held()
             return
         try:
             self._move_to(gx, gy)
@@ -118,6 +126,7 @@ class Input:
             with self._lock:
                 _send([_mouse(flag)])
                 self._buttons.discard(button)
+                self._record_held()
 
     def mouse_move_relative(self, dx: int, dy: int) -> None:
         """A move by device units, as a mouse sends it: games read it as raw input; the
@@ -127,6 +136,21 @@ class Input:
     def _move_to(self, gx: float, gy: float) -> None:
         if _cursor_pos() != (_pixel(gx), _pixel(gy)):
             self.mouse_move(gx, gy)
+
+    def _record_held(self) -> None:
+        """Write what is held to the state file when it differs from what was last written,
+        for a later server to release if this one dies holding it (call with the lock held).
+        Typing goes on if the file cannot be written."""
+        held = (frozenset(self._mods), frozenset(self._buttons))
+        if held == self._recorded:
+            return
+        path = self._state_path or heldstate.default_path()
+        try:
+            heldstate.write(path, os.getpid(), set(held[0]), set(held[1]))
+        except Exception:
+            _log.warning("cannot record the held keys in %s", path, exc_info=True)
+        else:
+            self._recorded = held
 
     # --- keyboard -----------------------------------------------------------------
 
@@ -142,6 +166,7 @@ class Input:
             _send([_key(vk, scan, flags)])
             if name in MODIFIER_NAMES:
                 (self._mods.add if down else self._mods.discard)(name)
+                self._record_held()
 
     def type_unicode(self, text: str) -> None:
         for batch in _batches(utf16_units(text), _UNICODE_BATCH):
