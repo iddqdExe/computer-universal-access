@@ -31,6 +31,7 @@ def test_structures_have_their_x64_sizes():
         api.WNDCLASSEXW: 80, api.LUID: 8, api.DISPLAYCONFIG_PATH_INFO: 72,
         api.DISPLAYCONFIG_MODE_INFO: 64, api.DISPLAYCONFIG_DEVICE_INFO_HEADER: 20,
         api.DISPLAYCONFIG_SOURCE_DEVICE_NAME: 84, api.DISPLAYCONFIG_TARGET_DEVICE_NAME: 420,
+        api.SID_AND_ATTRIBUTES: 16, api.TOKEN_MANDATORY_LABEL: 16,
     }
     assert ({s.__name__: ctypes.sizeof(s) for s in sizes}
             == {s.__name__: size for s, size in sizes.items()})

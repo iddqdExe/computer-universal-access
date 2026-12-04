@@ -2,6 +2,7 @@
 
 The process is Per-Monitor V2 aware, so a monitor's rectangle is in physical pixels and its
 scale is 1.0. The Windows scale setting (150 %) only goes into the name, for the agent to read.
+While the screen is locked no display is listed, as macOS lists none while it sleeps.
 """
 
 from __future__ import annotations
@@ -9,7 +10,7 @@ from __future__ import annotations
 from ctypes import byref, sizeof
 
 from ..core.geometry import Display, Rect, assign_indexes
-from . import api
+from . import api, integrity
 
 MONITORINFOF_PRIMARY = 0x1
 MDT_EFFECTIVE_DPI = 0
@@ -46,6 +47,8 @@ def monitor_name(friendly: str, output_technology: int) -> str | None:
 
 
 def list_displays() -> list[Display]:
+    if integrity.desktop_locked(integrity.input_desktop_name()):
+        return []
     names = _monitor_names()
     result = []
     for monitor in _monitors():

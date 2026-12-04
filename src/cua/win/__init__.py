@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+from functools import cached_property
+
 from PIL import Image
 
 from ..core.backend import AppWindow, WindowInfo
 from ..core.geometry import Display
 from . import capture as _capture
 from . import displays as _displays
-from . import dpi
+from . import dpi, integrity
 from . import windows as _windows
 from .input import Input
 
@@ -47,3 +49,16 @@ class WinBackend:
 
     def focus_window(self, window_id: str) -> None:
         _windows.focus_window(window_id)
+
+    def input_blocked(self, r: AppWindow | None) -> str | None:
+        """Input goes nowhere while the secure desktop has it (whatever the receiver), and
+        Windows drops input to a process at a higher integrity level than this one's."""
+        if integrity.desktop_locked(integrity.input_desktop_name()):
+            return integrity.LOCKED_REASON
+        if r is None:
+            return None
+        return integrity.blocked_reason(self._own_level, integrity.process_level(r.pid), r.app)
+
+    @cached_property
+    def _own_level(self) -> int:
+        return integrity.own_level()

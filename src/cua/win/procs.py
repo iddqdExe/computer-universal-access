@@ -46,7 +46,7 @@ def process_names(pid: int) -> tuple[str, str]:
     if not handle:
         return _unknown(pid)
     try:
-        key = (pid, _start_time(handle))
+        key = (pid, start_time(handle))
         if key[1]:
             with _lock:
                 known = _cache.get(key)
@@ -70,7 +70,7 @@ def _unknown(pid: int) -> tuple[str, str]:
     return f"The app with pid {pid}", ""
 
 
-def _start_time(handle: int) -> int:
+def start_time(handle: int) -> int:
     """When the process started (FILETIME ticks); 0 if Windows does not say."""
     created, exited, kernel, user = (api.FILETIME() for _ in range(4))
     if not api.kernel32.GetProcessTimes(handle, byref(created), byref(exited), byref(kernel),

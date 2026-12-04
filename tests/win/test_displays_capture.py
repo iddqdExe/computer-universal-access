@@ -7,7 +7,7 @@ import pytest
 
 from cua.core.backend import BackendError
 from cua.core.geometry import Display, Rect
-from cua.win import WinBackend, api, capture, displays
+from cua.win import WinBackend, api, capture, displays, integrity
 from cua.win.capture import bgra_to_image
 from cua.win.displays import display_from, monitor_name
 
@@ -138,8 +138,9 @@ class FakeMonitors:
 
 
 @pytest.fixture
-def monitors(fake_dll):
+def monitors(fake_dll, monkeypatch):
     m = FakeMonitors()
+    monkeypatch.setattr(integrity, "input_desktop_name", lambda: "Default")
     names = ("EnumDisplayMonitors", "GetMonitorInfoW", "GetDisplayConfigBufferSizes",
              "QueryDisplayConfig", "DisplayConfigGetDeviceInfo")
     fake_dll("user32", **{name: getattr(m, name) for name in names})

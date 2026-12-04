@@ -40,7 +40,7 @@ LPCWSTR = ctypes.c_wchar_p  # also takes a ctypes.create_unicode_buffer to be wr
 LPVOID = ctypes.c_void_p
 HANDLE = ctypes.c_void_p
 HWND = HINSTANCE = HMODULE = HMENU = HICON = HCURSOR = HBRUSH = HDC = HGDIOBJ = HANDLE
-HMONITOR = HBITMAP = HANDLE
+HMONITOR = HBITMAP = HDESK = HANDLE
 
 # stdcall callbacks; the same as CFUNCTYPE on x64 and ARM64, which lets this module import
 # where WINFUNCTYPE does not exist
@@ -133,6 +133,14 @@ class DISPLAYCONFIG_TARGET_DEVICE_NAME(Structure):
                 ("outputTechnology", UINT), ("edidManufactureId", WORD),
                 ("edidProductCodeId", WORD), ("connectorInstance", UINT),
                 ("monitorFriendlyDeviceName", WCHAR * 64), ("monitorDevicePath", WCHAR * 128)]
+
+
+class SID_AND_ATTRIBUTES(Structure):
+    _fields_ = [("Sid", LPVOID), ("Attributes", DWORD)]
+
+
+class TOKEN_MANDATORY_LABEL(Structure):
+    _fields_ = [("Label", SID_AND_ATTRIBUTES)]
 
 
 class BITMAPINFOHEADER(Structure):
@@ -235,6 +243,9 @@ _PROTOTYPES: dict[str, dict[str, tuple[Any, ...]]] = {
         "GetCursorInfo": (BOOL, POINTER(CURSORINFO)),
         "GetIconInfo": (BOOL, HICON, POINTER(ICONINFO)),
         "DrawIconEx": (BOOL, HDC, INT, INT, HICON, INT, INT, UINT, HBRUSH, UINT),
+        "OpenInputDesktop": (HDESK, DWORD, BOOL, DWORD),
+        "GetUserObjectInformationW": (BOOL, HANDLE, INT, LPVOID, DWORD, POINTER(DWORD)),
+        "CloseDesktop": (BOOL, HDESK),
     },
     "gdi32": {
         "CreateSolidBrush": (HBRUSH, COLORREF),
@@ -268,7 +279,13 @@ _PROTOTYPES: dict[str, dict[str, tuple[Any, ...]]] = {
     "shcore": {
         "GetDpiForMonitor": (HRESULT, HMONITOR, INT, POINTER(UINT), POINTER(UINT)),
     },
-    "advapi32": {},
+    "advapi32": {
+        "OpenProcessToken": (BOOL, HANDLE, DWORD, POINTER(HANDLE)),
+        # LPVOID: the structure the information class asks for (a TOKEN_MANDATORY_LABEL)
+        "GetTokenInformation": (BOOL, HANDLE, INT, LPVOID, DWORD, POINTER(DWORD)),
+        "GetSidSubAuthorityCount": (POINTER(BYTE), LPVOID),
+        "GetSidSubAuthority": (POINTER(DWORD), LPVOID, DWORD),
+    },
     "version": {
         "GetFileVersionInfoSizeW": (DWORD, LPCWSTR, POINTER(DWORD)),
         "GetFileVersionInfoW": (BOOL, LPCWSTR, DWORD, DWORD, LPVOID),
