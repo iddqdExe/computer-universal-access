@@ -18,6 +18,7 @@ from .core.backend import (
     ScrollUnit,
     UIElement,
     WindowInfo,
+    is_helper,
 )
 from .core.geometry import Display, Rect, assign_indexes
 
@@ -123,7 +124,7 @@ class FakeBackend:
     def front_window(self) -> AppWindow | None:
         if self.front is None:
             return None
-        ordinary = self.list_windows()
+        ordinary = [w for w in self.list_windows() if not is_helper(w)]
         top = ordinary[0] if ordinary and ordinary[0].pid == self.front else None
         name = top.app if top else next(
             (w.app for w in self.windows if w.pid == self.front), f"App {self.front}")

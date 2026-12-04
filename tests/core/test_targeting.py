@@ -14,6 +14,7 @@ from cua.core.targeting import (
     bring_forward,
     check_target,
     describe,
+    front_receiver,
     pointer_receiver,
     summarize_sequence,
 )
@@ -210,3 +211,31 @@ def test_a_centred_window_of_the_app_far_below_the_top_is_not_its_sheet(fake):
     fake.windows = [far, DOC]
     with pytest.raises(WrongTarget):
         check_target(fake, "33575", AppWindow(38172, "TextEdit", far))
+
+
+# TextEdit's autocorrect bubble, measured on macOS 27: two tiny untitled windows over DOC.
+BUBBLE = WindowInfo("33649", "TextEdit", 38172, "", Rect(183, 200, 60, 22))
+BUBBLE_FRAME = WindowInfo("33648", "TextEdit", 38172, "", Rect(175, 184, 75, 45))
+
+
+def test_a_tiny_window_on_top_is_not_the_front_window(fake):
+    fake.windows, fake.front = [BUBBLE, BUBBLE_FRAME, DOC], 38172
+    assert front_receiver(fake).window == DOC
+
+
+def test_a_click_on_the_document_under_a_tiny_window_raises_nothing(fake, control):
+    fake.windows, fake.front = [BUBBLE, BUBBLE_FRAME, DOC], 38172
+    assert bring_forward(fake, control, pointer_receiver(fake, 400, 400), ()) == ""
+    assert focused(fake) == []
+
+
+def test_a_tiny_window_itself_is_never_raised(fake, control):
+    fake.windows, fake.front = [BUBBLE, BUBBLE_FRAME, DOC, NOTES], 42
+    assert bring_forward(fake, control, AppWindow(38172, "TextEdit", BUBBLE), ()) == ""
+    assert focused(fake) == []
+
+
+def test_a_window_target_takes_the_tiny_windows_of_its_app_over_it(fake):
+    fake.windows = [BUBBLE, BUBBLE_FRAME, DOC]
+    check_target(fake, "33575", AppWindow(38172, "TextEdit", BUBBLE))
+    check_target(fake, "33575", AppWindow(38172, "TextEdit", BUBBLE_FRAME))

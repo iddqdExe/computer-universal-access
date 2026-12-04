@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import time
 
-from .backend import AppWindow, Backend, BackendError, WindowInfo
+from .backend import AppWindow, Backend, BackendError, WindowInfo, is_helper
 from .control import Control
 
 RAISE_WAIT_S = 1.0  # longest wait for a raised window to become active
@@ -56,13 +56,16 @@ def _sheet_of(w: WindowInfo, tw: WindowInfo) -> bool:
 
 
 def _part_of(w: WindowInfo, tw: WindowInfo) -> bool:
-    """w is tw itself, one of its app's menus and pop-ups (above ordinary windows) or its sheet;
-    never the app's desktop (below them) or another window of the app."""
+    """w is tw itself, one of its app's menus and pop-ups (above ordinary windows), its sheet
+    or a tiny helper window over it (an autocorrect bubble); never the app's desktop (below
+    them) or another window of the app."""
     if w.id == tw.id:
         return True
     if w.pid != tw.pid:
         return False
-    return w.layer > 0 or (w.layer == 0 and _sheet_of(w, tw))
+    if w.layer != 0:
+        return w.layer > 0
+    return _sheet_of(w, tw) or (is_helper(w) and w.bounds.overlaps(tw.bounds))
 
 
 def check_target(backend: Backend, target: str, r: AppWindow | None) -> None:
@@ -115,7 +118,8 @@ def bring_forward(
     presses a window without activating it, so it raises nothing.
     """
     w = r.window if r is not None else None
-    if w is None or w.layer != 0 or "cmd" in modifiers or _active(backend, w.id):
+    if (w is None or w.layer != 0 or is_helper(w) or "cmd" in modifiers
+            or _active(backend, w.id)):
         return ""
     try:
         backend.focus_window(w.id)
