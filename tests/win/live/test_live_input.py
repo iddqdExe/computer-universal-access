@@ -7,12 +7,15 @@ import time
 
 import pytest
 
+from cua.win.input import tap_virtual_key
+
 from .helpers import require_front
 
 pytestmark = pytest.mark.live
 
 TEXT = "Привет, мир 😀"
 CLICK_HOLD_S = 0.06
+VK_NUMLOCK = 0x90
 
 
 def centre(rect):
@@ -85,3 +88,22 @@ def test_scroll_down_moves_memo(backend, target):
     assert int(answer(target, "top", lambda top: int(top) > 0)) > 0
     backend.scroll(x, y, 0, 5, "lines", "none")
     assert answer(target, "top", lambda top: top == "0") == "0"
+
+
+def test_numpad_digits_are_digits_with_numlock_on_and_off(backend, target):
+    """numpad8 is typed once with NumLock as it is and once with it toggled: by scan code it
+    would be the Up arrow while NumLock is off. NumLock is left as it was."""
+    require_front(backend, target)
+    click(backend, *centre(target.rects["edit"]))
+
+    def numpad8():
+        backend.key("numpad8", True)
+        backend.key("numpad8", False)
+
+    numpad8()
+    tap_virtual_key(VK_NUMLOCK)
+    try:
+        numpad8()
+    finally:
+        tap_virtual_key(VK_NUMLOCK)
+    assert answer(target, "text", lambda text: text == "88") == "88"

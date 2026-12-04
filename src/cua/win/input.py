@@ -1,9 +1,10 @@
 """Mouse, keyboard, text and wheel input sent with SendInput.
 
 Coordinates are physical pixels of the virtual desktop (the process is Per-Monitor V2 aware).
-The pointer moves absolutely over the whole virtual desktop, keys go by scan code (keymap.py),
-text by UTF-16 unit (KEYEVENTF_UNICODE). Windows itself knows which keys and buttons are down;
-Input also records the ones it holds, so a gesture can tell them from its own.
+The pointer moves absolutely over the whole virtual desktop, keys go by scan code (keymap.py; the
+numpad digits by virtual key), text by UTF-16 unit (KEYEVENTF_UNICODE). Windows itself knows
+which keys and buttons are down; Input also records the ones it holds, so a gesture can tell
+them from its own.
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ from pathlib import Path
 from ..core.backend import MouseButton, ScrollPhase, ScrollUnit, Unsupported
 from ..core.geometry import Rect
 from . import api, heldstate
-from .keymap import KEYS, MODIFIER_NAMES
+from .keymap import BY_VIRTUAL_KEY, KEYS, MODIFIER_NAMES
 
 WHEEL_DELTA = 120  # one notch of the wheel
 PIXELS_PER_NOTCH = 100  # what a notch scrolls in Chrome and Edge
@@ -161,7 +162,8 @@ class Input:
         if name not in KEYS:
             raise Unsupported(f"Key '{name}' does not exist on a Windows keyboard.")
         vk, scan, extended = KEYS[name]
-        flags = _SCANCODE | (_EXTENDEDKEY if extended else 0) | (0 if down else _KEYUP)
+        by_scan = 0 if name in BY_VIRTUAL_KEY else _SCANCODE  # NumLock cannot change these
+        flags = by_scan | (_EXTENDEDKEY if extended else 0) | (0 if down else _KEYUP)
         with self._lock:
             _send([_key(vk, scan, flags)])
             if name in MODIFIER_NAMES:

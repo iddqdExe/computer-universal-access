@@ -1,14 +1,17 @@
 """Windows keys for canonical key names: (virtual key, set 1 scan code, extended).
 
 The scan code is the key's position, as a Mac keycode is (US layout positions); input is sent by
-scan code, so games that read scan codes see it too. Extended keys are the ones a keyboard sends
-with an E0 prefix. cmd is the left Windows key, ctrl, alt and shift the left ones; fn has no
-entry: the keyboard handles it itself and Windows never sees it.
+scan code, so games that read scan codes see it too, except the keys in BY_VIRTUAL_KEY. Extended
+keys are the ones a keyboard sends with an E0 prefix. cmd is the left Windows key, ctrl, alt and
+shift the left ones; fn has no entry: the keyboard handles it itself and Windows never sees it.
 """
 
 from __future__ import annotations
 
 MODIFIER_NAMES = frozenset({"cmd", "ctrl", "alt", "shift"})
+# Sent by virtual key (their scan code goes along): by scan code Windows reads the numpad digits
+# as arrows, Home, PgUp... while NumLock is off.
+BY_VIRTUAL_KEY = frozenset(f"numpad{digit}" for digit in range(10))
 
 KEYS: dict[str, tuple[int, int, bool]] = {
     "a": (0x41, 0x1E, False), "b": (0x42, 0x30, False), "c": (0x43, 0x2E, False),

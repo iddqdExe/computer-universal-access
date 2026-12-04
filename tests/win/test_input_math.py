@@ -130,6 +130,18 @@ def test_key_sends_the_scan_code_and_holds_modifiers_until_released(desk):
     assert i.held_modifiers() == set()
 
 
+def test_numpad_digits_go_by_virtual_key_so_numlock_does_not_turn_them_into_arrows(desk):
+    """By scan code, numpad 8 with NumLock off is the Up arrow; by virtual key it is 8. The scan
+    code goes along for apps that read it."""
+    i = Input()
+    for name in ("numpad8", "numpad0", "8"):
+        i.key(name, True)
+        i.key(name, False)
+    assert keys(desk.events()) == [
+        (0x68, 0x48, 0), (0x68, 0x48, KEYUP), (0x60, 0x52, 0), (0x60, 0x52, KEYUP),
+        (0x38, 0x09, SCANCODE), (0x38, 0x09, SCANCODE | KEYUP)]
+
+
 def test_fn_and_unknown_keys_are_unsupported_and_send_nothing(desk):
     with pytest.raises(Unsupported, match=r"^Key 'fn' does not exist for Windows: "
                                           r"the keyboard handles it itself\.$"):
