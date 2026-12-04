@@ -43,6 +43,15 @@ jobs:
           uv run python -c "import json, pathlib; from cua.win.selftest import annotations;
           report = json.loads(pathlib.Path('report/report.json').read_text(encoding='utf-8'));
           print(*annotations(report), sep=chr(10))"
+      - name: probe (temporary)
+        if: always()
+        env:
+          PYTHONUTF8: "1"
+        run: >-
+          uv run python -c "import pathlib; d = pathlib.Path('report');
+          esc = lambda t: t.replace('%', '%25').replace(chr(13), '%0D').replace(chr(10), '%0A');
+          [print('::notice title=probe ' + n + '::' + esc((d / n).read_text(encoding='utf-8'))) for n in ('report.json', 'stderr.txt')];
+          print('::notice title=probe files::' + esc(' '.join(sorted(p.name + '=' + str(p.stat().st_size) for p in d.iterdir()))))"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
