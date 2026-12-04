@@ -46,6 +46,8 @@ HMONITOR = HBITMAP = HANDLE
 # where WINFUNCTYPE does not exist
 WINFUNCTYPE = getattr(ctypes, "WINFUNCTYPE", ctypes.CFUNCTYPE)
 WNDPROC = WINFUNCTYPE(LRESULT, HWND, UINT, WPARAM, LPARAM)
+WNDENUMPROC = WINFUNCTYPE(BOOL, HWND, LPARAM)
+FILETIME = ctypes.c_uint64  # two DWORDs, the low one first: the same bytes
 
 
 class POINT(Structure):
@@ -193,7 +195,14 @@ _PROTOTYPES: dict[str, dict[str, tuple[Any, ...]]] = {
         "GetForegroundWindow": (HWND,),
         "IsWindow": (BOOL, HWND),
         "IsWindowVisible": (BOOL, HWND),
+        "IsIconic": (BOOL, HWND),
         "GetWindow": (HWND, HWND, UINT),
+        "EnumWindows": (BOOL, WNDENUMPROC, LPARAM),
+        "EnumChildWindows": (BOOL, HWND, WNDENUMPROC, LPARAM),
+        "GetClassNameW": (INT, HWND, LPCWSTR, INT),
+        "GetWindowLongW": (LONG, HWND, INT),
+        "BringWindowToTop": (BOOL, HWND),
+        "AttachThreadInput": (BOOL, DWORD, DWORD, BOOL),
         "FindWindowExW": (HWND, HWND, HWND, LPCWSTR, LPCWSTR),
         "GetWindowThreadProcessId": (DWORD, HWND, POINTER(DWORD)),
         "GetWindowRect": (BOOL, HWND, POINTER(RECT)),
@@ -241,16 +250,28 @@ _PROTOTYPES: dict[str, dict[str, tuple[Any, ...]]] = {
     },
     "kernel32": {
         "GetModuleHandleW": (HMODULE, LPCWSTR),
+        "GetCurrentThreadId": (DWORD,),
+        "OpenProcess": (HANDLE, DWORD, BOOL, DWORD),
+        "CloseHandle": (BOOL, HANDLE),
+        "GetProcessTimes": (BOOL, HANDLE, POINTER(FILETIME), POINTER(FILETIME),
+                            POINTER(FILETIME), POINTER(FILETIME)),
+        "QueryFullProcessImageNameW": (BOOL, HANDLE, DWORD, LPCWSTR, POINTER(DWORD)),
     },
     "shell32": {},
     "dwmapi": {
         "DwmSetWindowAttribute": (HRESULT, HWND, DWORD, LPVOID, DWORD),
+        "DwmGetWindowAttribute": (HRESULT, HWND, DWORD, LPVOID, DWORD),
         "DwmFlush": (HRESULT,),
     },
     "shcore": {
         "GetDpiForMonitor": (HRESULT, HMONITOR, INT, POINTER(UINT), POINTER(UINT)),
     },
     "advapi32": {},
+    "version": {
+        "GetFileVersionInfoSizeW": (DWORD, LPCWSTR, POINTER(DWORD)),
+        "GetFileVersionInfoW": (BOOL, LPCWSTR, DWORD, DWORD, LPVOID),
+        "VerQueryValueW": (BOOL, LPVOID, LPCWSTR, POINTER(LPVOID), POINTER(UINT)),
+    },
 }
 
 

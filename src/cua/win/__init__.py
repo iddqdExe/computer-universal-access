@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from PIL import Image
 
+from ..core.backend import AppWindow, WindowInfo
 from ..core.geometry import Display
 from . import capture as _capture
 from . import displays as _displays
 from . import dpi
+from . import windows as _windows
 from .input import Input
 
 
@@ -33,3 +35,15 @@ class WinBackend:
 
     def cursor(self) -> tuple[float, float]:
         return self._input.cursor()
+
+    def list_windows(self) -> list[WindowInfo]:
+        return _windows.list_windows()
+
+    def window_at(self, gx: float, gy: float) -> WindowInfo | None:
+        return _windows.window_at(gx, gy)
+
+    def front_window(self) -> AppWindow | None:
+        return _windows.front_window()
+
+    def focus_window(self, window_id: str) -> None:
+        _windows.focus_window(window_id)

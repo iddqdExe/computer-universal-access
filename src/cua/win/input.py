@@ -173,6 +173,11 @@ class Input:
         _send([_mouse(_HWHEEL, data=-delta) if horizontal else _mouse(_WHEEL, data=delta)])
 
 
+def tap_virtual_key(vk: int) -> None:
+    """Press and release a key by its virtual-key code alone, without a scan code."""
+    _send([_key(vk, 0, 0), _key(vk, 0, _KEYUP)], pairs=True)
+
+
 def _send(events: list[api.INPUT], pairs: bool = False) -> None:
     """SendInput; BackendError with the Windows error unless every event went in.
 
