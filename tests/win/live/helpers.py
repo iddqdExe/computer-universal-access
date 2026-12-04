@@ -34,7 +34,7 @@ def require_front(backend, target: TestWindowProcess, timeout: float = 2.0) -> N
     deadline = time.monotonic() + timeout
     while not _front_and_on_top(target):
         if time.monotonic() >= deadline:
-            pytest.fail("TEMP: would skip: the test window is not the active window on top")
+            pytest.skip("the test window is not the active window on top; no input sent")
         time.sleep(0.05)
 
 
