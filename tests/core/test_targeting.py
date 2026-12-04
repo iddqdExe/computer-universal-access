@@ -187,3 +187,26 @@ def test_a_sheet_of_another_window_is_not_the_target(fake):
     fake.windows = [WIDE_SHEET, NARROW, DOCS]
     with pytest.raises(WrongTarget):
         check_target(fake, "11", AppWindow(9, "Finder", WIDE_SHEET))
+
+
+# Measured on macOS 27: TextEdit's Save sheet and its document window, in points.
+DOC = WindowInfo("33575", "TextEdit", 38172, "Untitled", Rect(185, 83, 586, 488))
+SAVE = WindowInfo("33599", "TextEdit", 38172, "Save", Rect(283, 218, 390, 218))
+
+
+def test_a_window_target_takes_its_titled_save_sheet(fake):
+    fake.windows = [SAVE, DOC]
+    check_target(fake, "33575", AppWindow(38172, "TextEdit", SAVE))
+
+
+def test_a_sheet_under_a_tall_toolbar_is_still_the_target(fake):
+    lower = WindowInfo("33600", "TextEdit", 38172, "", Rect(283, 283, 390, 218))  # 200 pt down
+    fake.windows = [lower, DOC]
+    check_target(fake, "33575", AppWindow(38172, "TextEdit", lower))
+
+
+def test_a_centred_window_of_the_app_far_below_the_top_is_not_its_sheet(fake):
+    far = WindowInfo("33601", "TextEdit", 38172, "Notes", Rect(283, 383, 390, 150))  # 300 pt
+    fake.windows = [far, DOC]
+    with pytest.raises(WrongTarget):
+        check_target(fake, "33575", AppWindow(38172, "TextEdit", far))
