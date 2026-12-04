@@ -174,3 +174,90 @@ async def test_nothing_is_named_when_the_front_app_is_unknown(server, runtime, f
 def test_instructions_say_where_input_goes():
     assert "→" in INSTRUCTIONS
     assert "brings it to the front first" in INSTRUCTIONS
+
+
+CLAUDE = WindowInfo("51", "Claude", 7, "Claude", Rect(0, 33, 1728, 1084))
+
+
+async def test_a_key_for_another_app_is_not_pressed_and_held_keys_are_released(server, fake):
+    fake.windows, fake.front = [CLAUDE], 7
+    async with Client(server) as c:
+        await c.call_tool("key_down", {"combo": "shift"})
+        r = await c.call_tool("key", {"combo": "cmd+v", "target": "iPhone Mirroring",
+                                      "screenshot": False})
+    assert r.is_error
+    assert ('Not done: it would go to Claude "Claude", not to the target "iPhone Mirroring"'
+            in text(r))
+    assert ("key", "v", True) not in fake.calls
+    assert ("key", "shift", False) in fake.calls
+
+
+async def test_a_click_aimed_at_another_app_is_not_sent(server, runtime, fake):
+    fake.windows, fake.front = [DOCS, NOTES], 9
+    async with Client(server) as c:
+        r = await c.call_tool("click", {**await px(c, runtime, *IN_NOTES), "target": "Finder",
+                                        "screenshot": False})
+    assert r.is_error and 'it would go to Notes "Ideas"' in text(r)
+    assert calls(fake, "mouse_button") == [] and calls(fake, "focus_window") == []
+
+
+async def test_a_matching_target_lets_the_input_through(server, runtime, fake):
+    fake.windows, fake.front = [DOCS, NOTES], 9
+    async with Client(server) as c:
+        clicked = await c.call_tool("click", {**await px(c, runtime, *IN_DOCS),
+                                              "target": "finder", "screenshot": False})
+        typed = await c.call_tool("type_text", {"text": "hi", "target": "11",
+                                                "screenshot": False})
+    assert not clicked.is_error and not typed.is_error
+    assert ("type_unicode", "hi") in fake.calls
+
+
+async def test_scroll_and_mouse_down_check_the_window_under_the_point(server, runtime, fake):
+    fake.windows, fake.front = [DOCS, NOTES], 9
+    async with Client(server) as c:
+        p = await px(c, runtime, *IN_NOTES)
+        scrolled = await c.call_tool("scroll", {**p, "direction": "down", "target": "Finder",
+                                                "screenshot": False})
+        await c.call_tool("mouse_move", {**p, "screenshot": False})
+        down = await c.call_tool("mouse_down", {"target": "Finder"})
+    assert scrolled.is_error and down.is_error
+    assert calls(fake, "scroll") == [] and calls(fake, "mouse_button") == []
+
+
+async def test_a_drag_onto_another_app_is_checked_only_at_the_press(server, runtime, fake):
+    fake.windows, fake.front = [DOCS, NOTES], 9
+    async with Client(server) as c:
+        a = await px(c, runtime, *IN_DOCS)
+        b = await px(c, runtime, *IN_NOTES)
+        r = await c.call_tool("drag", {"x1": a["x"], "y1": a["y"], "x2": b["x"], "y2": b["y"],
+                                       "target": "Finder", "screenshot": False})
+    assert not r.is_error, text(r)
+
+
+async def test_a_menu_bar_click_for_the_front_target_app_goes_through(server, runtime, fake):
+    fake.windows, fake.front = [DOCS], 9
+    async with Client(server) as c:
+        r = await c.call_tool("click", {**await px(c, runtime, 500, 10), "target": "Finder",
+                                        "screenshot": False})
+    assert not r.is_error, text(r)
+
+
+async def test_a_window_target_may_be_sent_as_a_number(server, runtime, fake):
+    fake.windows, fake.front = [DOCS], 9
+    async with Client(server) as c:
+        r = await c.call_tool("click", {**await px(c, runtime, *IN_DOCS), "target": 11,
+                                        "screenshot": False})
+    assert not r.is_error, text(r)
+
+
+TARGETED = ["click", "drag", "key", "type_text", "scroll", "mouse_down"]
+
+
+async def test_input_tools_take_a_target(server):
+    async with Client(server) as c:
+        tools = {t.name: t for t in (await c.list_tools()).tools}
+    assert [n for n in TARGETED if "target" not in tools[n].input_schema["properties"]] == []
+
+
+def test_instructions_explain_target():
+    assert "target" in INSTRUCTIONS

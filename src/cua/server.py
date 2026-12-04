@@ -18,7 +18,7 @@ from .config import Settings
 from .core.actionlog import ActionLog
 from .core.actions import Actions
 from .core.awake import KeepAwake
-from .core.backend import Backend, BackendError, UIElement, Unsupported, WindowInfo
+from .core.backend import AppWindow, Backend, BackendError, UIElement, Unsupported, WindowInfo
 from .core.control import CallScope, Control, Interrupted, Stopped
 from .core.geometry import (
     CoordinateError,
@@ -44,13 +44,23 @@ from .core.imaging import (
 from .core.keys import KeyNameError, parse_combo
 from .core.sequence import MAX_SEQUENCE_MS, parse_steps
 from .core.sequence import run_sequence as execute_sequence
-from .core.targeting import arrow, bring_forward, front_receiver, pointer_receiver
+from .core.targeting import (
+    WrongTarget,
+    arrow,
+    bring_forward,
+    check_target,
+    front_receiver,
+    pointer_receiver,
+)
 
 Target = int | Literal["all"]
 SpaceKey = int | Literal["all", "frame"]  # "frame": the last window or region screenshot
 Detail = Literal["normal", "high"]
 Ms = Annotated[int, Field(ge=0, le=MAX_SEQUENCE_MS)]  # one call may take a minute at most
 Button = Literal["left", "right", "middle"]
+InputTarget = str | int | None  # an app name or a window id from list_windows
+TARGET_DOC = ("target: an app name or window id from list_windows; if the input would go "
+              "elsewhere, nothing is sent.")
 Direction = Literal["up", "down", "left", "right"]
 
 OBSERVER_MESSAGE = (
@@ -83,6 +93,8 @@ next actions take display pixels again.
 Action results name the app and window that got the input, e.g. → Finder "Documents".
 A click on a window that is not active brings it to the front first (not with cmd), so the
 click is not lost.
+Input tools take an optional target (an app name or a window id from list_windows): if the
+input would go elsewhere, nothing is sent and the error says what is in front.
 Menus: while a menu is open, hovering another menu title switches to it,
 and clicking the title of the open menu closes it.
 Nothing can be clicked under a camera notch in the menu bar (list_displays shows where).
@@ -396,6 +408,21 @@ def build_server(
     def noted(note: str) -> str:
         return f" ({note})" if note else ""
 
+    def guard(target: InputTarget, r: AppWindow | None) -> None:
+        """Refuse input that would not reach the target; release whatever is held."""
+        if target is None:
+            return
+        try:
+            check_target(backend, str(target), r)
+        except WrongTarget as exc:
+            held.release_all()
+            raise ToolError(f"Not done: {exc}. Nothing was sent; held keys and buttons were "
+                            "released.") from None
+
+    def doc(fn: Callable[..., Any]) -> Callable[..., Any]:
+        fn.__doc__ = f"{fn.__doc__}\n{TARGET_DOC}"
+        return fn
+
     def tool(action: bool) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
         def register(fn: Callable[..., Any]) -> Callable[..., Any]:
             @functools.wraps(fn)
@@ -590,10 +617,11 @@ def build_server(
         return rt.done(f"Moved{arrow(r)}.", target, screenshot, on)
 
     @tool(action=True)
+    @doc
     def click(
         x: float | None = None, y: float | None = None, display: Target | None = None,
         button: Button = "left", count: Annotated[int, Field(ge=1, le=3)] = 1,
-        modifiers: list[str] | None = None,
+        modifiers: list[str] | None = None, target: InputTarget = None,
         screenshot: bool = True,
     ) -> Any:
         """Click at a point (or at the cursor). count=2 double-click; modifiers e.g. ["cmd"]."""
@@ -601,35 +629,41 @@ def build_server(
         _both_or_neither(x, y)
         if x is None or y is None:
             gx, gy, on = rt.cursor_point(press=True)
-            target: SpaceKey | None = rt.last_target
+            space_key: SpaceKey | None = rt.last_target
         else:
-            gx, gy, target, on = rt.point(x, y, display, press=True)
+            gx, gy, space_key, on = rt.point(x, y, display, press=True)
         with control.acting(on):
             r = pointer_receiver(backend, gx, gy)
+            guard(target, r)
             note = bring_forward(backend, control, r, mods)
             act.click(gx, gy, button, count, mods)
-        return rt.done(f"Clicked{arrow(r)}{noted(note)}.", target, screenshot, on)
+        return rt.done(f"Clicked{arrow(r)}{noted(note)}.", space_key, screenshot, on)
 
     @tool(action=True)
+    @doc
     def drag(
         x1: float, y1: float, x2: float, y2: float, display: Target | None = None,
-        button: Button = "left", duration_ms: Ms = 300, screenshot: bool = True,
+        button: Button = "left", duration_ms: Ms = 300, target: InputTarget = None,
+        screenshot: bool = True,
     ) -> Any:
         """Press at (x1, y1), move to (x2, y2) and release."""
-        gx1, gy1, target, on = rt.point(x1, y1, display, press=True)
-        gx2, gy2, _, dropped = rt.point(x2, y2, target)  # a drop there is fine: no menu
+        gx1, gy1, space_key, on = rt.point(x1, y1, display, press=True)
+        gx2, gy2, _, dropped = rt.point(x2, y2, space_key)  # a drop there is fine: no menu
         with control.acting(on):
             r = pointer_receiver(backend, gx1, gy1)
+            guard(target, r)  # only the press: a drop on another app is fine
             note = bring_forward(backend, control, r, ())
             act.drag((gx1, gy1), (gx2, gy2), button, duration_ms)
-        return rt.done(f"Dragged{arrow(r)}{noted(note)}.", target, screenshot, dropped)
+        return rt.done(f"Dragged{arrow(r)}{noted(note)}.", space_key, screenshot, dropped)
 
     @tool(action=True)
-    def mouse_down(button: Button = "left") -> str:
+    @doc
+    def mouse_down(button: Button = "left", target: InputTarget = None) -> str:
         """Press and hold a mouse button at the cursor (auto-released after 30 s idle)."""
         gx, gy, on = rt.cursor_point(press=True)
         with control.acting(on):
             r = pointer_receiver(backend, gx, gy)
+            guard(target, r)
             act.mouse_down(button)
         return f"{button} button down{arrow(r)}."
 
@@ -652,24 +686,28 @@ def build_server(
         return f"Moved{arrow(r)}."
 
     @tool(action=True)
+    @doc
     def scroll(
         x: float, y: float, direction: Direction, amount: float = 3,
         unit: Literal["lines", "pixels"] = "lines", momentum: bool = False,
-        display: Target | None = None, screenshot: bool = True,
+        display: Target | None = None, target: InputTarget = None, screenshot: bool = True,
     ) -> Any:
         """Scroll at a point: lines (mouse wheel) or pixels (trackpad-like, optional momentum)."""
-        gx, gy, target, on = rt.point(x, y, display)
+        gx, gy, space_key, on = rt.point(x, y, display)
         with control.acting(on):
             r = pointer_receiver(backend, gx, gy)
+            guard(target, r)
             act.scroll(gx, gy, direction, amount, unit, momentum)
-        return rt.done(f"Scrolled{arrow(r)}.", target, screenshot, on)
+        return rt.done(f"Scrolled{arrow(r)}.", space_key, screenshot, on)
 
     # --- keyboard -------------------------------------------------------------
 
     @tool(action=True)
+    @doc
     def type_text(
         text: str, mode: Literal["unicode", "keys"] = "unicode",
-        interval_ms: Annotated[int, Field(ge=0, le=1000)] = 0, screenshot: bool = True,
+        interval_ms: Annotated[int, Field(ge=0, le=1000)] = 0, target: InputTarget = None,
+        screenshot: bool = True,
     ) -> Any:
         """Type text. unicode works with any layout; keys presses US-layout keys (games).
         A newline presses Return, which may send or submit; for a line break inside a chat
@@ -677,18 +715,21 @@ def build_server(
         _within_a_minute(len(text) * interval_ms)
         with control.acting(rt.overlay_display()):
             r = front_receiver(backend)
+            guard(target, r)
             act.type_text(text, mode, interval_ms)
         return rt.done(f"Typed {len(text)} characters{arrow(r)}.", None, screenshot)
 
     @tool(action=True)
+    @doc
     def key(
         combo: str, repeat: Annotated[int, Field(ge=1, le=100)] = 1, hold_ms: Ms = 0,
-        screenshot: bool = True,
+        target: InputTarget = None, screenshot: bool = True,
     ) -> Any:
         """Press a key combo like "cmd+shift+4", "ctrl+c", "enter", "f5"."""
         _within_a_minute(repeat * hold_ms)
         with control.acting(rt.overlay_display()):
             r = front_receiver(backend)
+            guard(target, r)
             act.press_combo(parse_combo(combo), repeat, hold_ms)
         return rt.done(f"Pressed {combo}{arrow(r)}.", None, screenshot)
 
