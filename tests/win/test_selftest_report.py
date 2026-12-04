@@ -5,11 +5,13 @@ import json
 import re
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from PIL import Image, ImageDraw
 
 import cua.cli as cli
+from cua.core.geometry import Display, Rect
 from cua.win import selftest
 
 GRAY = (40, 40, 40)
@@ -192,3 +194,114 @@ def test_the_frame_is_told_from_orange_on_screen():
     assert selftest.frame_in(framed((320, 200), ["left", "right", "top", "bottom"]))
     assert not selftest.frame_in(framed((320, 200), []))
     assert not selftest.frame_in(framed((320, 200), ["left", "top"]))  # an orange window there
+
+
+# --- failure pictures and the clipboard, against a fake user32 --------------------------------
+
+HWND, CONTROL, OTHER = 5, 6, 9  # the test window, one of its controls, another app's window
+CLIENT = Rect(100, 100, 600, 400)
+CLIENT_POINTS = [(400, 300), (100, 100), (699, 100), (100, 499), (699, 499)]  # centre, corners
+
+
+class Screen:
+    """A backend with one grey display; counts its screenshots."""
+
+    def __init__(self):
+        self.captured = 0
+
+    def displays(self):
+        return [Display(1, "d1", "Display (100%)", Rect(0, 0, 800, 600), 1.0, True)]
+
+    def capture(self, display):
+        self.captured += 1
+        return Image.new("RGB", (800, 600), GRAY)
+
+
+def failing(ctx):
+    raise selftest.CheckFailed("no press")
+
+
+def window_context(tmp_path, fake_dll, covered_at=None):
+    """The test window's client area, all its own, but for another window at one point."""
+
+    def window_from_point(point):
+        return OTHER if (point.x, point.y) == covered_at else CONTROL
+
+    fake_dll("user32", WindowFromPoint=window_from_point,
+             GetAncestor=lambda hwnd, flag: HWND if hwnd == CONTROL else hwnd)
+    target = SimpleNamespace(hwnd=HWND, rects={"client": CLIENT})
+    return selftest.Context(backend=Screen(), target=target, out=tmp_path, full_screens=False)
+
+
+@pytest.mark.parametrize("covered_at", CLIENT_POINTS)
+def test_no_failure_picture_while_another_window_covers_the_test_window(tmp_path, fake_dll,
+                                                                         covered_at):
+    ctx = window_context(tmp_path, fake_dll, covered_at)
+    results = selftest.run_checks([selftest.Check("click", failing)], ctx)
+    assert results[0]["detail"] == "no press; picture not saved: the test window was covered"
+    assert list(tmp_path.iterdir()) == [] and ctx.backend.captured == 0
+
+
+def test_a_failure_picture_shows_the_test_window_alone(tmp_path, fake_dll):
+    ctx = window_context(tmp_path, fake_dll)
+    results = selftest.run_checks([selftest.Check("click", failing)], ctx)
+    assert results[0]["detail"] == "no press"
+    with Image.open(tmp_path / "click-failed.png") as picture:
+        assert picture.size == (CLIENT.width, CLIENT.height)
+
+
+class Clipboard:
+    """A backend's clipboard holding the tester's text; records what is set."""
+
+    def __init__(self, text):
+        self.text, self.set = text, []
+
+    def clipboard_get(self):
+        return self.text
+
+    def clipboard_set(self, text):
+        self.set.append(text)
+        self.text = text
+
+
+def clipboard_formats(fake_dll, formats):
+    """user32's clipboard with these formats listed (EnumClipboardFormats); the calls made."""
+    calls = []
+
+    def enum(previous):
+        listed = [0, *formats, 0]
+        return listed[listed.index(previous) + 1]
+
+    fake_dll("user32", OpenClipboard=lambda owner: calls.append("open") or 1,
+             CloseClipboard=lambda: calls.append("close") or 1, EnumClipboardFormats=enum,
+             EmptyClipboard=lambda: calls.append("empty") or 1)
+    return calls
+
+
+def clipboard_context(tmp_path, text):
+    return selftest.Context(backend=Clipboard(text), target=None, out=tmp_path,
+                            full_screens=False)
+
+
+@pytest.mark.parametrize("extra", [0xC0F1, 2, 8])  # "HTML Format" (registered), a bitmap, a DIB
+def test_the_clipboard_check_leaves_more_than_plain_text_alone(tmp_path, fake_dll, extra):
+    calls = clipboard_formats(fake_dll, [13, 16, 1, 7, extra])
+    ctx = clipboard_context(tmp_path, "the tester's text")
+    with pytest.raises(selftest.Skipped, match="more than plain text"):
+        selftest.check_clipboard(ctx)
+    assert ctx.backend.set == [] and calls == ["open", "close"]
+
+
+def test_the_clipboard_check_puts_plain_text_back(tmp_path, fake_dll):
+    clipboard_formats(fake_dll, [13, 16, 1, 7])  # text, and the formats Windows makes of it
+    ctx = clipboard_context(tmp_path, "the tester's text")
+    assert selftest.check_clipboard(ctx).endswith("the clipboard was put back")
+    assert ctx.backend.set == [selftest.CLIPBOARD_TEXT, "the tester's text"]
+
+
+def test_an_empty_clipboard_is_left_empty(tmp_path, fake_dll):
+    calls = clipboard_formats(fake_dll, [])
+    ctx = clipboard_context(tmp_path, "")
+    assert selftest.check_clipboard(ctx).endswith("the clipboard was put back")
+    assert ctx.backend.set == [selftest.CLIPBOARD_TEXT]
+    assert calls[-3:] == ["open", "empty", "close"]

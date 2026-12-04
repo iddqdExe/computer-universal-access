@@ -7,11 +7,12 @@ whether that window is the active window and on top where the input goes. Notepa
 and closed without edits; Esc is never sent. The run takes the lock a controlling server takes,
 so it never fights a running server over the input, and the frame shows while checks run.
 
-Privacy: the pictures saved show the test window's area only, the monitors only with
---full-screens; the report holds no clipboard text and no other window's title (counts only),
-and the home folder and the user name are masked in it. On every path the tester's clipboard
-text is put back, keep-awake is off, the test window and the Notepads started are closed, no
-key or button is left down and the tray icon and the hotkey are gone.
+Privacy: the pictures saved show the test window's area only, and only while nothing covers
+it, the monitors only with --full-screens; the report holds no clipboard text and no other
+window's title (counts only), and the home folder and the user name are masked in it. On every
+path the tester's clipboard is left as it was (plain text put back, anything more not touched),
+keep-awake is off, the test window and the Notepads started are closed, no key or button is
+left down and the tray icon and the hotkey are gone.
 """
 
 from __future__ import annotations
@@ -73,7 +74,10 @@ TREE_LIMIT = 300
 TEXT_ROLES = ("Edit", "Document")  # the one-line EDIT, and the memo on some Windows versions
 POWERCFG_TIMEOUT_S = 15
 
-_WM_CLOSE, _GA_ROOT, _CF_UNICODETEXT = 0x0010, 2, 13
+_WM_CLOSE, _GA_ROOT = 0x0010, 2
+# CF_TEXT, CF_OEMTEXT, CF_UNICODETEXT, CF_LOCALE: text, and the formats Windows makes of it
+_TEXT_FORMATS = frozenset({1, 7, 13, 16})
+COVERED = "picture not saved: the test window was covered"
 _SM_CXSCREEN, _SM_CYSCREEN = 0, 1
 _SM_VIRTUALSCREEN = (76, 77, 78, 79)
 _CREATE_NO_WINDOW = 0x08000000
@@ -160,7 +164,9 @@ def run_checks(checks: list[Check], ctx: Context) -> list[dict[str, Any]]:
             ok, detail = None, f"skipped: {exc}"
         except Exception as exc:
             ok, detail = False, describe(exc)
-            _save_window(ctx, f"{check.name}-failed.png")
+            note = _save_window(ctx, f"{check.name}-failed.png")
+            if note:
+                detail = f"{detail}; {note}"
         ms = round((time.perf_counter() - started) * 1000)
         results.append(_result(check.name, ok, ms, detail))
         _say(f"[{_STATUS[ok]}] {check.name} ({ms} ms): {detail}")
@@ -438,17 +444,32 @@ def _answer(ctx: Context, command: str, ok: Callable[[str], bool], timeout: floa
         time.sleep(0.05)
 
 
-def _front_and_on_top(target: TestWindowProcess) -> bool:
-    """Asked of Windows itself: the test window is the active window, and on top at the centre
-    of its client area and of each control, where input goes."""
+def _on_top_at(target: TestWindowProcess, points: list[tuple[int, int]]) -> bool:
+    """Asked of Windows itself: the test window (or a control of it) is what shows at each
+    point; windows clicks pass through (the frame) do not count."""
     user32 = api.user32
-    if user32.GetForegroundWindow() != target.hwnd:
-        return False
-    for r in target.rects.values():
-        under = user32.WindowFromPoint(api.POINT(*_centre(r)))
+    for point in points:
+        under = user32.WindowFromPoint(api.POINT(*point))
         if not under or user32.GetAncestor(under, _GA_ROOT) != target.hwnd:
             return False
     return True
+
+
+def _front_and_on_top(target: TestWindowProcess) -> bool:
+    """The test window is the active window, and on top at the centre of its client area and
+    of each control, where input goes."""
+    if api.user32.GetForegroundWindow() != target.hwnd:
+        return False
+    return _on_top_at(target, [_centre(r) for r in target.rects.values()])
+
+
+def _uncovered(target: TestWindowProcess) -> bool:
+    """Nothing covers the test window's client area: it shows at the centre and the corners."""
+    c = target.rects["client"]
+    left, top = int(c.x), int(c.y)
+    right, bottom = left + int(c.width) - 1, top + int(c.height) - 1
+    return _on_top_at(target, [_centre(c), (left, top), (right, top), (left, bottom),
+                               (right, bottom)])
 
 
 def _front(ctx: Context) -> None:
@@ -476,15 +497,23 @@ def _box(r: Rect, d: Display) -> tuple[int, int, int, int]:
 
 
 def _save_window(ctx: Context, name: str, image: Image.Image | None = None,
-                 d: Display | None = None) -> None:
-    """Save the test window's client area (out of image, a screenshot of d, if given); a
-    picture that cannot be taken is left out."""
-    with contextlib.suppress(Exception):
+                 d: Display | None = None) -> str | None:
+    """Save the test window's client area (out of image, a screenshot of d just taken, if
+    given), but only while nothing covers it, so no other app's content is saved: then COVERED,
+    the note why not. A picture that cannot be taken for another reason is left out."""
+    try:
         client = _rect(ctx, "client")
+        if not _uncovered(ctx.target):
+            return COVERED
         if image is None or d is None:
             d = _display_of(ctx, client)
             image = ctx.backend.capture(d)
+            if not _uncovered(ctx.target):  # something came up while it was taken
+                return COVERED
         image.crop(_box(client, d)).save(ctx.out / name)
+    except Exception:
+        pass
+    return None
 
 
 def _click(ctx: Context, name: str) -> tuple[int, int]:
@@ -752,13 +781,13 @@ def check_uia(ctx: Context) -> str:
 
 def check_clipboard(ctx: Context) -> str:
     """Text with a line break and an emoji goes to the clipboard and comes back; the tester's
-    text is put back (only text can be: a clipboard with something else is left alone)."""
-    user32 = api.user32
-    has_text = bool(user32.IsClipboardFormatAvailable(_CF_UNICODETEXT))
-    empty = not user32.CountClipboardFormats()
-    if not empty and not has_text:
-        raise Skipped("the clipboard holds something other than text, which could not be put "
-                      "back; it was left alone")
+    plain text is put back. Only plain text can be: a clipboard with any other format (an
+    image, files, a formatted copy from Word, Excel or a browser) is left alone."""
+    formats = _clipboard_formats()
+    if formats - _TEXT_FORMATS:
+        raise Skipped("the clipboard holds more than plain text, which could not be put back; "
+                      "it was left alone")
+    empty = not formats
     saved = ctx.backend.clipboard_get()
     try:
         ctx.backend.clipboard_set(CLIPBOARD_TEXT)
@@ -771,6 +800,20 @@ def check_clipboard(ctx: Context) -> str:
         else:
             ctx.backend.clipboard_set(saved)
     return "text with a line break and an emoji went there and back; the clipboard was put back"
+
+
+def _clipboard_formats() -> set[int]:
+    """The formats on the clipboard (EnumClipboardFormats lists them only while it is open)."""
+    user32 = api.user32
+    _expect(_wait(lambda: user32.OpenClipboard(None), 1.0), "the clipboard is busy")
+    try:
+        formats: set[int] = set()
+        listed = 0
+        while listed := user32.EnumClipboardFormats(listed):
+            formats.add(listed)
+        return formats
+    finally:
+        user32.CloseClipboard()
 
 
 def _empty_clipboard() -> None:
