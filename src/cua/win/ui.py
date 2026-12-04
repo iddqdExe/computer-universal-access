@@ -308,6 +308,8 @@ class WinUI:
             if self.hotkey_ok:
                 user32.UnregisterHotKey(hwnd, HOTKEY_ID)
                 self.hotkey_ok = False
+            # stopped, the UI has no hotkey for check_setup to list; gone otherwise, it is lost
+            self.backend.hotkey_ok = None if self._stopping.is_set() else False
             if self.tray_ok:
                 self._notify(_NIM_DELETE, hwnd)
                 self.tray_ok = False

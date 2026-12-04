@@ -258,3 +258,28 @@ def test_a_hotkey_windows_cannot_register_is_reported(fake_dll, monkeypatch, cap
 def test_stop_without_start_does_nothing(fake_dll):
     fake_dll("user32")  # no call may reach Windows
     ui.WinUI(Control(HeldRegistry()), load_settings({}), StubBackend()).stop()
+
+
+def stopping_ui(fake_dll, stopped):
+    """A WinUI holding the hotkey, as its thread has it, with stop() called or not."""
+    released = []
+    fake_dll("user32", KillTimer=lambda hwnd, timer: 1,
+             UnregisterHotKey=lambda hwnd, hotkey: released.append((hwnd, hotkey)) or 1)
+    backend = StubBackend()
+    indicator = ui.WinUI(Control(HeldRegistry()), load_settings({}), backend)
+    indicator._hwnd, indicator.hotkey_ok, backend.hotkey_ok = HWND, True, True
+    if stopped:
+        indicator._stopping.set()  # as stop() does before the window goes
+    indicator._release()
+    assert released == [(HWND, ui.HOTKEY_ID)]
+    return indicator, backend
+
+
+def test_a_stopped_ui_leaves_no_hotkey_for_check_setup_to_list(fake_dll):
+    indicator, backend = stopping_ui(fake_dll, stopped=True)
+    assert (indicator.hotkey_ok, backend.hotkey_ok) == (False, None)
+
+
+def test_a_ui_gone_without_stop_reports_the_hotkey_lost(fake_dll):
+    indicator, backend = stopping_ui(fake_dll, stopped=False)
+    assert (indicator.hotkey_ok, backend.hotkey_ok) == (False, False)
