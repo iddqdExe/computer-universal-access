@@ -4,6 +4,7 @@ back to it from a second test window on top, and a dialog it owns.
 The only input sent is the unassigned key focus_window may press while the second test window
 is the active window on top (require_front)."""
 
+import ctypes
 import time
 
 import pytest
@@ -103,3 +104,32 @@ def test_dialog_is_owned_by_target(backend, target):
             str(target.hwnd), target.pid, "python", f"{TITLE} dialog", 0)
     finally:
         api.user32.PostMessageW(dialog, WM_CLOSE, 0, 0)
+
+
+def test_probe_focus_path(backend, target, monkeypatch):  # temporary: which step focused
+    client = target.rects["client"]
+    second = TestWindowProcess.start(title="cua-second-window", x=int(client.x) + 80,
+                                     y=int(client.y) + 60)
+    calls = []
+    lock = api.UINT()
+    api.user32.SystemParametersInfoW(0x2000, 0, ctypes.byref(lock), 0)
+    try:
+        require_front(backend, second)
+        for name in ("SetForegroundWindow", "SendInput", "AttachThreadInput",
+                     "BringWindowToTop"):
+            real = getattr(api.user32, name)
+
+            def wrap(*args, _real=real, _name=name):
+                result = _real(*args)
+                calls.append((_name, result))
+                return result
+
+            monkeypatch.setattr(api.user32, name, wrap)
+        backend.focus_window(str(target.hwnd))
+        monkeypatch.undo()
+        came = eventually(lambda: front_id(backend), lambda i: i == str(target.hwnd))
+    finally:
+        monkeypatch.undo()
+        second.close()
+    pytest.fail(f"probe: calls={calls} front={came} target={target.hwnd} "
+                f"foreground_lock_timeout={lock.value}")
