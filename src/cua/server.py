@@ -52,6 +52,7 @@ from .core.targeting import (
     covers,
     describe,
     front_receiver,
+    part_of,
     pointer_receiver,
     summarize_sequence,
     wait_active,
@@ -60,6 +61,7 @@ from .core.targeting import (
 Target = int | Literal["all"]
 SpaceKey = int | Literal["all", "frame"]  # "frame": the last window or region screenshot
 Detail = Literal["normal", "high"]
+Shot = bool | Literal["display"]  # after an action; "display": the whole display, never a window
 Ms = Annotated[int, Field(ge=0, le=MAX_SEQUENCE_MS)]  # one call may take a minute at most
 Button = Literal["left", "right", "middle"]
 InputTarget = str | int | None  # an app name or a window id from list_windows
@@ -171,6 +173,8 @@ class Runtime:
     last_target: SpaceKey | None = None
     frame_home: int | None = None  # display of the last window or region screenshot
     frame_base: Target | None = None  # screenshot a region of it was taken in (window: home)
+    frame_window: str | None = None  # window of the last window screenshot (None: a region)
+    frame_detail: Detail = "normal"
     elements: dict[str, UIElement] = field(default_factory=dict)
     scales: dict[SpaceKey, float] = field(default_factory=dict)  # kept per screenshot kind
     action_lock: threading.Lock = field(default_factory=threading.Lock)
@@ -283,14 +287,14 @@ class Runtime:
         return frames
 
     def shot(
-        self, display: Target | None, frames: list[tuple[Display, Any]] | None = None
+        self, display: Target | None, frames: list[tuple[Display, Any]] | None = None,
+        note: str = "",
     ) -> list[Any]:
         ds = self.active_displays()
         fp = layout_fingerprint(ds)
         target: Target = display if display is not None else self.default_target()
-        note = ""
         if display is None and isinstance(target, int) and all(d.index != target for d in ds):
-            note, target = f"; display {target} is no longer connected", 1
+            note, target = f"; display {target} is no longer connected{note}", 1
         wanted = ds if target == "all" else [self._display(ds, target)]
         if frames is None or [d for d, _ in frames] != wanted:
             frames = self.frames(target)
@@ -312,19 +316,25 @@ class Runtime:
     def shot_frame(
         self, region: Rect, detail: Detail,
         describe: Callable[[int, ImageSpace], tuple[str, str]], base: Target | None = None,
+        window_id: str | None = None, frames: list[tuple[Display, Any]] | None = None,
     ) -> list[Any]:
         """Screenshot a window or region (global points). describe(home display, space) gives
-        the caption's label and note; base: the screenshot a region was given in."""
+        the caption's label and note; base: the screenshot a region was given in;
+        window_id: the window shown, kept for the screenshots after actions; frames: fresh
+        captures to use instead of capturing those displays again."""
         ds = self.active_displays()
         fp = layout_fingerprint(ds)
         space = space_for_frame(region, ds, fp, detail, self.scales.get("frame", 1.0))
         home = home_display(space.region, ds).index
         touched = [d for d in ds if space.region.overlaps(d.bounds)]
-        img = composite([(d, self.backend.capture(d)) for d in touched], space)
+        captured = {d.index: raw for d, raw in frames or []}
+        img = composite([(d, captured[d.index] if d.index in captured
+                          else self.backend.capture(d)) for d in touched], space)
         self.last_space["frame"] = space
         self.last_target = "frame"
         self.frame_home = home
         self.frame_base = home if base is None else base
+        self.frame_window, self.frame_detail = window_id, detail
         label, note = describe(home, space)
         text = (f"{label}, image {space.image_width}x{space.image_height}"
                 f"{self.scale_note('frame')}, {self._cursor(space)}{note}; "
@@ -336,6 +346,54 @@ class Runtime:
             return [text, Image(data=encode_jpeg(img, quality=92), format="jpeg")]
         return [text, Image(data=encode_jpeg(img), format="jpeg")]
 
+    def window_shot(
+        self, window: str, detail: Detail, frames: list[tuple[Display, Any]] | None = None
+    ) -> list[Any]:
+        """Screenshot a window by id or app name (its front window)."""
+        windows = self.backend.list_windows()  # front to back
+        i = next((i for i, w in enumerate(windows) if w.id == window), None)
+        if i is None:
+            name = window.casefold()
+            i = next((i for i, w in enumerate(windows) if w.app.casefold() == name), None)
+        if i is None:
+            raise ToolError(f'No window "{window}"; call list_windows for ids and app names.')
+        w = windows[i]
+        note = _covered_note(w, windows[:i], self.backend.displays())
+        return self.shot_frame(
+            w.bounds, detail,
+            lambda home, space: (f'window "{w.title}" of {w.app} on display {home}', note),
+            window_id=w.id, frames=frames)
+
+    def window_mode(self) -> bool:
+        """The last screenshot was of a window: screenshots after actions show it again."""
+        return self.last_target == "frame" and self.frame_window is not None
+
+    def window_again(self, landed: int | None, settle: bool) -> list[Any]:
+        """The window of the last window screenshot again, at its current place. The whole
+        display instead, saying why, when it is gone or another window is in front: of the
+        new front window, else of where the action landed, else of the window."""
+        ds = self.active_displays()
+        home = self.frame_home or 1
+        if all(d.index != home for d in ds):
+            return self.shot(None)  # says the display is no longer connected
+        frames = self.settled_frames(home) if settle else None
+        w = next((w for w in self.backend.list_windows() if w.id == self.frame_window), None)
+        show, reason = landed or home, ""
+        if w is None or not any(w.bounds.overlaps(d.bounds) for d in ds):
+            reason = "the window shown last is gone"
+        else:
+            front = self.backend.front_window()
+            if front is not None and (front.pid != w.pid or (
+                    front.window is not None and not part_of(front.window, w))):
+                reason = f"{describe(front)} is now in front"
+                if front.window is not None:
+                    b = front.window.bounds
+                    on = _containing(ds, b.x + b.width / 2, b.y + b.height / 2)
+                    show = on.index if on else show
+        if reason:
+            return self.shot(show, frames, note=f"; {reason}, so this shows the whole display")
+        return self.window_shot(w.id, self.frame_detail, frames)
+
     def _cursor(self, space: ImageSpace) -> str:
         gx, gy = self.backend.cursor()
         if not space.region.contains(gx, gy):
@@ -344,18 +402,23 @@ class Runtime:
         return f"cursor at ({round(cx)}, {round(cy)})"
 
     def done(
-        self, message: str, target: SpaceKey | None, screenshot: bool, landed: int | None = None
+        self, message: str, target: SpaceKey | None, screenshot: Shot, landed: int | None = None
     ) -> Any:
-        """landed: the display the action's point is on, for a screenshot after a frame."""
+        """target: the space the action's point was given in (None: no point); landed: the
+        display the point is on. After a window screenshot the window is shown again (unless
+        the point was given in display pixels or screenshot="display"); after a region, the
+        display the action landed on."""
         if not screenshot:
             return message
         time.sleep(self.settings.settle_ms / 1000)
-        if target == "frame":  # after an action the screenshot shows the whole display
-            target = landed or self.frame_home or 1
-        resolved: Target = target if target is not None else self.default_target()
-        if isinstance(resolved, int) and resolved > len(self.backend.displays()):
-            resolved = 1  # that display was unplugged
         try:
+            if screenshot is True and target in (None, "frame") and self.window_mode():
+                return [message, *self.window_again(landed, settle=True)]
+            if target == "frame":
+                target = landed or self.frame_home or 1
+            resolved: Target = target if target is not None else self.default_target()
+            if isinstance(resolved, int) and resolved > len(self.backend.displays()):
+                resolved = 1  # that display was unplugged
             return [message, *self.shot(resolved, self.settled_frames(resolved))]
         except BackendError as exc:  # the action itself already happened: never report it failed
             return [message, f"screenshot failed: {exc}"]
@@ -511,30 +574,19 @@ def build_server(
             raise ToolError(f"scale must be between {MIN_SCALE} and {MAX_SCALE}, got {scale:g}.")
         if scale != 1.0 and detail == "high":
             raise ToolError('Pass scale or detail="high", not both.')
-        key: SpaceKey = ("frame" if window is not None or region is not None
+        again = display is None and window is None and region is None and rt.window_mode()
+        key: SpaceKey = ("frame" if window is not None or region is not None or again
                          else display if display is not None else rt.default_target())
         rt.scales[key] = scale
+        if again:
+            return rt.window_again(None, settle=False)
         if window is not None:
             if display is not None or region is not None:
                 raise ToolError("Pass window alone, without display or region.")
-            return window_shot(str(window), detail)
+            return rt.window_shot(str(window), detail)
         if region is not None:
             return region_shot(display, region, detail)
         return rt.shot(display)
-
-    def window_shot(window: str, detail: Detail) -> list[Any]:
-        windows = backend.list_windows()  # front to back
-        i = next((i for i, w in enumerate(windows) if w.id == window), None)
-        if i is None:
-            name = window.casefold()
-            i = next((i for i, w in enumerate(windows) if w.app.casefold() == name), None)
-        if i is None:
-            raise ToolError(f'No window "{window}"; call list_windows for ids and app names.')
-        w = windows[i]
-        note = _covered_note(w, windows[:i], backend.displays())
-        return rt.shot_frame(
-            w.bounds, detail,
-            lambda home, space: (f'window "{w.title}" of {w.app} on display {home}', note))
 
     def region_shot(display: Target | None, region: list[float], detail: Detail) -> list[Any]:
         if len(region) != 4 or region[2] <= 0 or region[3] <= 0:
@@ -614,7 +666,7 @@ def build_server(
         return "\n".join(rows) or "No elements."
 
     @tool(action=False)
-    def wait(ms: int, screenshot: bool = True) -> Any:
+    def wait(ms: int, screenshot: Shot = True) -> Any:
         """Wait up to 60000 ms (for something to load), then optionally screenshot."""
         if not 0 <= ms <= 60_000:
             raise ToolError("ms must be in 0..60000.")
@@ -632,7 +684,7 @@ def build_server(
     @tool(action=True)
     def mouse_move(
         x: float, y: float, display: Target | None = None, duration_ms: Ms = 0,
-        screenshot: bool = True,
+        screenshot: Shot = True,
     ) -> Any:
         """Move the mouse to a point of a screenshot (optionally smoothly over duration_ms)."""
         gx, gy, target, on = rt.point(x, y, display)
@@ -647,7 +699,7 @@ def build_server(
         x: float | None = None, y: float | None = None, display: Target | None = None,
         button: Button = "left", count: Annotated[int, Field(ge=1, le=3)] = 1,
         modifiers: list[str] | None = None, target: InputTarget = None,
-        screenshot: bool = True,
+        screenshot: Shot = True,
     ) -> Any:
         """Click at a point (or at the cursor). count=2 double-click; modifiers e.g. ["cmd"]."""
         mods = parse_combo("+".join(modifiers)).modifiers if modifiers else ()
@@ -669,7 +721,7 @@ def build_server(
     def drag(
         x1: float, y1: float, x2: float, y2: float, display: Target | None = None,
         button: Button = "left", duration_ms: Ms = 300, target: InputTarget = None,
-        screenshot: bool = True,
+        screenshot: Shot = True,
     ) -> Any:
         """Press at (x1, y1), move to (x2, y2) and release."""
         gx1, gy1, space_key, on = rt.point(x1, y1, display, press=True)
@@ -719,7 +771,7 @@ def build_server(
     def scroll(
         x: float, y: float, direction: Direction, amount: float = 3,
         unit: Literal["lines", "pixels"] = "lines", momentum: bool = False,
-        display: Target | None = None, target: InputTarget = None, screenshot: bool = True,
+        display: Target | None = None, target: InputTarget = None, screenshot: Shot = True,
     ) -> Any:
         """Scroll at a point: lines (mouse wheel) or pixels (trackpad-like, optional momentum)."""
         gx, gy, space_key, on = rt.point(x, y, display)
@@ -736,7 +788,7 @@ def build_server(
     def type_text(
         text: str, mode: Literal["unicode", "keys"] = "unicode",
         interval_ms: Annotated[int, Field(ge=0, le=1000)] = 0, target: InputTarget = None,
-        screenshot: bool = True,
+        screenshot: Shot = True,
     ) -> Any:
         """Type text. unicode works with any layout; keys presses US-layout keys (games).
         A newline presses Return, which may send or submit; for a line break inside a chat
@@ -752,7 +804,7 @@ def build_server(
     @doc
     def key(
         combo: str, repeat: Annotated[int, Field(ge=1, le=100)] = 1, hold_ms: Ms = 0,
-        target: InputTarget = None, screenshot: bool = True,
+        target: InputTarget = None, screenshot: Shot = True,
     ) -> Any:
         """Press a key combo like "cmd+shift+4", "ctrl+c", "enter", "f5"."""
         _within_a_minute(repeat * hold_ms)
@@ -786,7 +838,7 @@ def build_server(
                       "app_expose", "show_desktop", "next_space", "previous_space"],
         x: float | None = None, y: float | None = None, display: Target | None = None,
         amount: float | None = None, direction: Direction | None = None, fingers: int = 2,
-        duration_ms: Ms = 400, screenshot: bool = True,
+        duration_ms: Ms = 400, screenshot: Shot = True,
     ) -> Any:
         """Trackpad gesture at a point (or the cursor). pinch amount: scale change (0.5 = zoom
         in 50%, negative = out); rotate amount: degrees; swipe needs direction. The rest are
@@ -818,7 +870,7 @@ def build_server(
     @tool(action=True)
     @doc
     def run_sequence(
-        steps: list[dict], target: InputTarget = None, screenshot: bool = True
+        steps: list[dict], target: InputTarget = None, screenshot: Shot = True
     ) -> Any:
         """Run timed steps locally in one call (max 60 s). Step actions: key, key_down,
         key_up, type, click, move, mouse_down, mouse_up, move_relative, scroll, wait,
@@ -887,6 +939,8 @@ def build_server(
                 case "scroll":
                     act.scroll(p[0], p[1], s.direction, s.amount, s.unit)
                 case "screenshot":
+                    if s.display is None and rt.window_mode():
+                        return rt.window_again(None, settle=False)
                     return rt.shot(s.display)
             return None
 
@@ -914,7 +968,7 @@ def build_server(
         return on.index if on else None
 
     @tool(action=True)
-    def focus_window(window_id: str | int, screenshot: bool = True) -> Any:
+    def focus_window(window_id: str | int, screenshot: Shot = True) -> Any:
         """Bring a window (id from list_windows) to the front."""
         window_id = str(window_id)  # list_windows prints ids as bare numbers
         on = window_display(window_id)
@@ -926,7 +980,7 @@ def build_server(
         return rt.done(message, on, screenshot)
 
     @tool(action=True)
-    def launch_app(name: str, screenshot: bool = True) -> Any:
+    def launch_app(name: str, screenshot: Shot = True) -> Any:
         """Launch or activate an application by name or path; the screenshot shows the
         display of its front window."""
         with control.acting(None):
@@ -941,7 +995,7 @@ def build_server(
         return f"Clipboard set ({len(text)} characters)."
 
     @tool(action=True)
-    def click_element(element_id: str, screenshot: bool = True) -> Any:
+    def click_element(element_id: str, screenshot: Shot = True) -> Any:
         """Press a UI element by id from ui_tree (falls back to clicking its center)."""
         el = rt.elements.get(element_id)
         on = None
@@ -969,7 +1023,8 @@ def build_server(
                 r = pointer_receiver(backend, cx, cy)
                 note = bring_forward(backend, control, r, ())
                 act.click(cx, cy)
-        return rt.done(f"Pressed {element_id}{arrow(r)}{noted(note)}.", on, screenshot)
+        space: SpaceKey | None = "frame" if rt.window_mode() else on
+        return rt.done(f"Pressed {element_id}{arrow(r)}{noted(note)}.", space, screenshot, on)
 
     @tool(action=True)
     def focus_element(element_id: str) -> str:

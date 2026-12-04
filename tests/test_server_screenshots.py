@@ -130,3 +130,181 @@ async def test_a_scaled_window_screenshot_halves_its_density(server, fake):
         await c.call_tool("click", {"x": 0, "y": 0, "screenshot": False})
     assert text(r).startswith('window "Ideas" of Notes on display 1, image 309x231 (scale 0.5)')
     assert next(x for x in fake.calls if x[0] == "mouse_button")[3:5] == (100, 100)
+
+
+# --- the window kept after actions ----------------------------------------------------
+
+WINDOW = 'window "Ideas" of Notes on display 1, image 617x463'
+GONE = "the window shown last is gone, so this shows the whole display"
+
+
+def caption(result):
+    """The caption of the screenshot an action returned."""
+    return result.content[1].text
+
+
+@pytest.fixture
+def notes(fake):
+    fake.windows = [NOTES]
+    fake.front = 42
+    return fake
+
+
+@pytest.mark.parametrize("tool, args", [
+    ("click", {"x": 10, "y": 10}),
+    ("key", {"combo": "a"}),
+    ("type_text", {"text": "x"}),
+    ("wait", {"ms": 0}),
+    ("scroll", {"x": 10, "y": 10, "direction": "down"}),
+])
+async def test_actions_after_a_window_screenshot_show_the_window_again(
+    server, runtime, notes, tool, args
+):
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {"window": "w7"})
+        r = await c.call_tool(tool, args)
+    assert not r.is_error and caption(r).startswith(WINDOW)
+    assert caption(r).endswith("actions without display use this image's pixels")
+    assert runtime.last_target == "frame"
+
+
+async def test_window_mode_keeps_clicks_in_window_pixels(server, notes):
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {"window": "w7"})
+        await c.call_tool("click", {"x": 0, "y": 0})
+        await c.call_tool("click", {"x": 0, "y": 0, "screenshot": False})
+    presses = [x[3:5] for x in notes.calls if x[0] == "mouse_button" and x[2]]
+    assert presses == [(100, 100), (100, 100)]
+
+
+async def test_window_mode_follows_a_moved_window(server, notes):
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {"window": "w7"})
+        notes.windows = [WindowInfo("w7", "Notes", 42, "Ideas", Rect(300, 200, 800, 600))]
+        r = await c.call_tool("key", {"combo": "a"})
+        await c.call_tool("click", {"x": 308.5, "y": 231.5, "screenshot": False})
+    assert caption(r).startswith(WINDOW)
+    press = next(x for x in notes.calls if x[0] == "mouse_button")
+    assert press[3:5] == pytest.approx((700, 500), abs=1)
+
+
+async def test_a_gone_window_ends_window_mode(server, runtime, notes):
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {"window": "w7"})
+        notes.windows = []
+        r = await c.call_tool("key", {"combo": "cmd+w"})
+        again = await c.call_tool("key", {"combo": "a"})
+    assert caption(r).startswith('display 1 "Built-in", image 1333x862') and GONE in caption(r)
+    assert runtime.last_target == 1 and GONE not in caption(again)
+
+
+async def test_a_new_front_window_ends_window_mode(server, notes):
+    new = WindowInfo("w8", "Notes", 42, "Untitled", Rect(-1000, 100, 500, 400))  # display 2
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {"window": "w7"})
+        notes.windows = [new, NOTES]
+        r = await c.call_tool("key", {"combo": "cmd+n"})
+    assert caption(r).startswith('display 2 "Ext"')
+    assert 'Notes "Untitled" is now in front, so this shows the whole display' in caption(r)
+
+
+async def test_another_app_in_front_ends_window_mode(server, notes):
+    finder = WindowInfo("w1", "Finder", 9, "Home", Rect(500, 300, 400, 300))
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {"window": "w7"})
+        notes.windows, notes.front = [finder, NOTES], 9
+        r = await c.call_tool("key", {"combo": "cmd+tab"})
+        await c.call_tool("screenshot", {"window": "w7"})
+        notes.windows, notes.front = [NOTES], 77  # an app without a window
+        bare = await c.call_tool("key", {"combo": "cmd+tab"})
+    assert caption(r).startswith('display 1 "Built-in"') and 'Finder "Home" is now in front' \
+        in caption(r)
+    assert caption(bare).startswith('display 1 "Built-in"') and "is now in front" in caption(bare)
+
+
+async def test_a_sheet_of_the_window_keeps_window_mode(server, notes):
+    sheet = WindowInfo("w9", "Notes", 42, "Save", Rect(250, 130, 500, 250))
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {"window": "w7"})
+        notes.windows = [sheet, NOTES]
+        r = await c.call_tool("key", {"combo": "cmd+s"})
+    assert caption(r).startswith(WINDOW)
+
+
+async def test_screenshot_display_shows_the_whole_display(server, runtime, notes):
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {"window": "w7"})
+        r = await c.call_tool("click", {"x": 10, "y": 10, "screenshot": "display"})
+    assert caption(r).startswith('display 1 "Built-in", image 1333x862')
+    assert runtime.last_target == 1
+
+
+async def test_explicit_display_coordinates_show_the_display(server, notes):
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {"window": "w7"})
+        r = await c.call_tool("click", {"x": 100, "y": 100, "display": 1})
+    assert caption(r).startswith('display 1 "Built-in"')
+
+
+async def test_a_plain_screenshot_after_a_window_shows_the_window(server, notes):
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {"window": "w7"})
+        r = await c.call_tool("screenshot", {})
+        notes.windows = []
+        gone = await c.call_tool("screenshot", {})
+    assert text(r).startswith(WINDOW)
+    assert text(gone).startswith('display 1 "Built-in"') and GONE in text(gone)
+
+
+async def test_a_sequence_shows_the_window(server, notes):
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {"window": "w7"})
+        r = await c.call_tool("run_sequence", {"steps": [{"action": "screenshot"}]})
+    captions = [p.text for p in r.content if getattr(p, "text", None)]
+    assert sum(t.startswith(WINDOW) for t in captions) == 2  # the step and the final one
+
+
+async def test_a_region_stays_one_off(server, notes):
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {"window": "w7"})
+        await c.call_tool("screenshot", {"display": 1, "region": [100, 100, 400, 200]})
+        r = await c.call_tool("key", {"combo": "a"})
+    assert caption(r).startswith('display 1 "Built-in"')
+
+
+async def test_window_mode_keeps_detail_and_scale(server, notes):
+    async with Client(server) as c:
+        sharp = await c.call_tool("screenshot", {"window": "w7", "detail": "high"})
+        r = await c.call_tool("key", {"combo": "a"})
+        await c.call_tool("screenshot", {"window": "w7", "scale": 0.5})
+        small = await c.call_tool("key", {"combo": "a"})
+    size = text(sharp).split(", ")[1]
+    assert size in caption(r) and r.content[2].mime_type == "image/png"
+    assert "image 309x231 (scale 0.5)" in caption(small)
+
+
+async def test_click_element_in_window_mode_shows_the_window(server, notes):
+    from cua.core.backend import UIElement
+
+    notes.elements = [UIElement("e1", "AXButton", "OK", "", True, False, Rect(200, 200, 60, 20))]
+    async with Client(server) as c:
+        await c.call_tool("ui_tree", {})
+        await c.call_tool("screenshot", {"window": "w7"})
+        r = await c.call_tool("click_element", {"element_id": "e1"})
+    assert caption(r).startswith(WINDOW)
+
+
+async def test_window_mode_reports_the_action_when_the_screenshot_fails(server, notes,
+                                                                        monkeypatch):
+    from cua.core.backend import BackendError
+
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {"window": "w7"})
+
+        def broken(display):
+            raise BackendError("capture failed")
+
+        monkeypatch.setattr(notes, "capture", broken)
+        r = await c.call_tool("key", {"combo": "a"})
+    assert not r.is_error and text(r).startswith("Pressed a")
+    assert caption(r).startswith("screenshot failed: capture failed")

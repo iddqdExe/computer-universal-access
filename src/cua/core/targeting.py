@@ -55,7 +55,7 @@ def _sheet_of(w: WindowInfo, tw: WindowInfo) -> bool:
             and 0 <= w.bounds.y - tw.bounds.y <= SHEET_TOP_MAX)
 
 
-def _part_of(w: WindowInfo, tw: WindowInfo) -> bool:
+def part_of(w: WindowInfo, tw: WindowInfo) -> bool:
     """w is tw itself, one of its app's menus and pop-ups (above ordinary windows), its sheet
     or a tiny helper window over it (an autocorrect bubble); never the app's desktop (below
     them) or another window of the app."""
@@ -76,7 +76,7 @@ def check_target(backend: Backend, target: str, r: AppWindow | None) -> None:
         if tw is None:
             raise WrongTarget(f"window {target} is not on screen (call list_windows)")
         w = r.window if r is not None else None
-        if w is not None and _part_of(w, tw):
+        if w is not None and part_of(w, tw):
             return
     elif r is not None and r.app.casefold() == target.casefold():
         return
