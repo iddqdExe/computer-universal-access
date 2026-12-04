@@ -207,3 +207,14 @@ def test_the_label_font_has_every_character_of_the_label():
     missing = glyph("\U000F0000")  # a private use character no font has
     label = overlay_label("Ctrl+Alt+Esc")
     assert [ch for ch in sorted(set(label)) if not ch.isspace() and glyph(ch) == missing] == []
+
+
+def test_zz_temporary_probe(request, backend):
+    """Temporary: reports the outcomes of this file's tests on the runner, then fails."""
+    stats = request.config.pluginmanager.get_plugin("terminalreporter").stats
+    outcomes = sorted(
+        (report.nodeid.split("::")[-1], report.when, outcome, round(report.duration, 2))
+        for outcome, reports in stats.items() for report in reports
+        if getattr(report, "nodeid", "").startswith("tests/win/live/test_live_ui.py")
+        and (report.when == "call" or outcome != "passed"))
+    pytest.fail(f"PROBE font={win_ui._font(13).path} outcomes={outcomes}")
