@@ -1,5 +1,6 @@
 """Live UI Automation: the test window's controls in the tree of the active window, a press of
-its button and focus given to its one-line edit.
+its button and focus given to its one-line edit. UI Automation names the one-line EDIT an Edit
+and the multi-line memo a Document (an Edit on some Windows versions).
 
 Each test reads the tree of the active window, so it first makes sure that is the test window
 (require_front). No mouse or keyboard input is sent."""
@@ -17,6 +18,7 @@ from .helpers import require_front
 pytestmark = pytest.mark.live
 
 WAIT_S = 3.0  # focus may show in the tree a moment later
+TEXT_ROLES = {"Edit", "Document"}
 
 
 def same_place(bounds, rect, tolerance=2):
@@ -31,8 +33,8 @@ def button(elements):
     return found[0]
 
 
-def edit_at(elements, rect):
-    found = [e for e in elements if e.role == "Edit" and same_place(e.bounds, rect)]
+def text_at(elements, rect):
+    found = [e for e in elements if e.role in TEXT_ROLES and same_place(e.bounds, rect)]
     assert len(found) == 1, elements
     return found[0]
 
@@ -44,9 +46,9 @@ def test_ui_tree_lists_button_and_edits(backend, target):
     pressable = button(elements)
     assert same_place(pressable.bounds, target.rects["button"]), pressable
     assert pressable.enabled and not pressable.hidden
-    edits = [e for e in elements if e.role == "Edit"]
-    assert len(edits) == 2, elements
-    edit, memo = edit_at(edits, target.rects["edit"]), edit_at(edits, target.rects["memo"])
+    assert len([e for e in elements if e.role in TEXT_ROLES]) == 2, elements
+    edit, memo = text_at(elements, target.rects["edit"]), text_at(elements, target.rects["memo"])
+    assert edit.role == "Edit", edit
     assert not edit.hidden and not memo.hidden
     assert memo.value.startswith("line 1 line 2 line 3"), memo
 
@@ -70,19 +72,19 @@ def test_ui_press_button(backend, target):
 def test_ui_focus_edit(backend, target):
     require_front(backend, target)
     rect = target.rects["edit"]
-    backend.ui_focus(edit_at(backend.ui_tree("window", True, 300), rect).id)
+    backend.ui_focus(text_at(backend.ui_tree("window", True, 300), rect).id)
     deadline = time.monotonic() + WAIT_S
     while True:
         elements = backend.ui_tree("window", True, 300)
-        if edit_at(elements, rect).focused or time.monotonic() >= deadline:
+        if text_at(elements, rect).focused or time.monotonic() >= deadline:
             break
         time.sleep(0.05)
-    assert edit_at(elements, rect).focused, elements
-    assert not edit_at(elements, target.rects["memo"]).focused
+    assert text_at(elements, rect).focused, elements
+    assert not text_at(elements, target.rects["memo"]).focused
 
 
 def test_ui_press_of_an_edit_is_unsupported(backend, target):
     require_front(backend, target)
-    edit = edit_at(backend.ui_tree("window", True, 300), target.rects["edit"])
+    edit = text_at(backend.ui_tree("window", True, 300), target.rects["edit"])
     with pytest.raises(Unsupported, match=rf"^{edit.id} cannot be pressed through UI Automation"):
         backend.ui_press(edit.id)
