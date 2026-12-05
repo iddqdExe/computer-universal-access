@@ -89,7 +89,19 @@ def check_target(backend: Backend, target: str, r: AppWindow | None) -> None:
         exe = r.window.exe.casefold() if r.window is not None else ""
         if r.app.casefold() == name or (exe and exe == name):
             return
-    raise WrongTarget(f'it would go to {describe(r)}, not to the target "{target}"')
+    raise WrongTarget(f'it would go to {describe(r)}, not to the target "{target}"'
+                      + _title_hint(target, r))
+
+
+def _title_hint(target: str, r: AppWindow | None) -> str:
+    """For a target that is only the receiver's window title ("Calculator" for the window of
+    Windows Calculator, the name launch_app knows it by): what a target takes instead."""
+    w = r.window if r is not None else None
+    if w is None or not w.title or w.title.casefold() != target.casefold():
+        return ""
+    names = " or ".join(f'"{n}"' for n in dict.fromkeys(filter(None, [r.app, w.exe])))
+    return (f", which is the title of its window; a target is the app ({names}) or a window id "
+            f"({w.id})")
 
 
 def _active(backend: Backend, window_id: str) -> bool:

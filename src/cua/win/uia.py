@@ -89,14 +89,31 @@ WALK_LIMIT_S = 10.0
 PARTIAL = ("Only part of the elements: {app} answers slowly, and ui_tree stopped after "
            "{seconds:g} s. The ids listed work; scope=\"window\" or a smaller max_elements "
            "reads less.")
+# A Chromium-based program (Chrome, Edge, Electron apps) builds a page's tree only once a UI
+# Automation client asks for it, a moment later (about 0.1 s): until then the page has no
+# elements. A walk waits that long for a web view it has not seen yet, once per web view.
+PAGE_WAIT_S = 1.5
+PAGE_POLL_S = 0.05
+PAGE_NOT_READY = ("A web page in it had no elements to read yet; call ui_tree again in a moment "
+                  "to list them.")
 
 COINIT_MULTITHREADED = 0
 UIA_E_ELEMENTNOTAVAILABLE = 0x80040201
 UIA_E_TIMEOUT = 0x80131505
 TREE_SCOPE_ELEMENT, TREE_SCOPE_CHILDREN = 1, 2
 VALUE = 30045  # UIA_ValueValuePropertyId
-# Name, ControlType, ValueValue, IsEnabled, HasKeyboardFocus, BoundingRectangle, IsOffscreen
-NODE_PROPERTIES = (30005, 30003, VALUE, 30010, 30008, 30001, 30022)
+TOGGLE_STATE = 30086  # UIA_ToggleToggleStatePropertyId: 0 off, 1 on, 2 indeterminate
+IS_SELECTED = 30079  # UIA_SelectionItemIsSelectedPropertyId
+IS_ITEM_CONTAINER = 30108  # UIA_IsItemContainerPatternAvailablePropertyId
+HAS_TOGGLE, HAS_SELECTION_ITEM = 30041, 30036  # UIA_Is{Toggle,SelectionItem}PatternAvailable...
+HORIZONTALLY_SCROLLABLE, VERTICALLY_SCROLLABLE = 30057, 30058  # UIA_Scroll...ScrollablePropertyId
+# Name, ControlType, ValueValue, IsEnabled, HasKeyboardFocus, BoundingRectangle, IsOffscreen,
+# the state of a check box, toggle or radio button, and what tells a virtualized list. A
+# property of a pattern the element lacks reads as its default (ToggleState: indeterminate,
+# a view size: 0 or -1), so the pattern's own Is...Available property is read with it.
+NODE_PROPERTIES = (30005, 30003, VALUE, 30010, 30008, 30001, 30022, HAS_TOGGLE, TOGGLE_STATE,
+                   HAS_SELECTION_ITEM, IS_SELECTED, IS_ITEM_CONTAINER, HORIZONTALLY_SCROLLABLE,
+                   VERTICALLY_SCROLLABLE)
 DEFAULT_ACTION = 30100  # UIA_LegacyIAccessibleDefaultActionPropertyId
 INVOKE, TOGGLE, SELECTION_ITEM, EXPAND_COLLAPSE, LEGACY = 10000, 10015, 10010, 10005, 10018
 # (pattern, the property that says the element has it, its interface, the method that presses)
@@ -122,6 +139,9 @@ class Node:
     bounds: Rect | None
     offscreen: bool
     children: list[object]
+    # a list that makes its items only near its view (File Explorer's files): the others are
+    # not in the tree until it scrolls to them
+    virtualized: bool = False
 
 
 def role_name(control_type: int) -> str:
@@ -142,6 +162,34 @@ def _text(value: str) -> str:
     return text if len(text) <= VALUE_LIMIT else text[: VALUE_LIMIT - 1] + "…"
 
 
+def shown_value(value: object, role: str, toggle: object, selected: object) -> str:
+    """What an element shows as its value: its own text value; else, as on a Mac, the state of
+    a check box or toggle ("0" off, "1" on, "2" mixed) or of a radio button ("1" selected, "0"
+    not). toggle and selected are None for an element without the pattern."""
+    if isinstance(value, str) and value:
+        return value
+    if isinstance(toggle, int) and not isinstance(toggle, bool):
+        return str(toggle)
+    if role == "RadioButton" and isinstance(selected, bool):
+        return "1" if selected else "0"
+    return ""
+
+
+def virtualized(item_container: object, horizontally: object, vertically: object) -> bool:
+    """Whether a list makes its items on demand and has more than it shows: it has the
+    ItemContainer pattern (it can find items that are not in the tree) and scrolls."""
+    return item_container is True and (horizontally is True or vertically is True)
+
+
+def _list_note(lists: list[str]) -> str:
+    if not lists:
+        return ""
+    if len(lists) == 1:
+        return f"{lists[0]} lists only the items near its view; scroll it to list others."
+    named = f"{', '.join(lists[:-1])} and {lists[-1]}"
+    return f"{named} list only the items near their view; scroll them to list others."
+
+
 def _go_on() -> None:
     """A check that never stops a walk."""
 
@@ -158,12 +206,17 @@ def walk(
     order, and the element each id stands for. read gives an element's Node, None when its app
     did not answer in time; once such requests have taken STALL_LIMIT_S, BackendError
     NOT_ANSWERING names app. After WALK_LIMIT_S the walk ends: with the elements found so far
-    and the PARTIAL note, or NOT_ANSWERING if there are none. check runs before each read and
-    raises to end the walk (the user stopped, the call was cancelled)."""
+    and the PARTIAL note, or NOT_ANSWERING if there are none. A note also names the virtualized
+    lists in view, which hold more items than the walk can find. check runs before each read
+    and raises to end the walk (the user stopped, the call was cancelled)."""
     out = ElementList()
     elements: dict[str, object] = {}
-    # Each entry carries the area its element can be seen in (None: unknown, so visible).
-    stack: list[tuple[object, int, Rect | None]] = [(root, 0, None) for root in reversed(roots)]
+    # Each entry carries the area its element can be seen in (None: unknown, so visible) and
+    # the root it was found from.
+    stack: list[tuple[object, int, Rect | None, int]] = [
+        (root, 0, None, k) for k, root in reversed(list(enumerate(roots)))]
+    seen: dict[tuple[str, str, Rect], int] = {}  # (role, name, place) listed -> its root
+    lists: list[str] = []  # the virtualized lists in view
     visited = 0
     stalled = 0.0  # seconds spent on requests the app did not answer
     deadline = time.monotonic() + WALK_LIMIT_S
@@ -174,7 +227,7 @@ def walk(
                 raise BackendError(NOT_ANSWERING.format(app=app))
             out.note = PARTIAL.format(app=app, seconds=WALK_LIMIT_S)
             break
-        element, depth, clip = stack.pop()
+        element, depth, clip, root = stack.pop()
         visited += 1
         asked = time.monotonic()
         node = read(element)
@@ -187,9 +240,19 @@ def walk(
         hidden = node.offscreen or (
             bounds is not None and clip is not None
             and not clip.contains(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2))
+        if node.virtualized and bounds is not None and not hidden:
+            lists.append(f'{node.role} "{node.name}"' if node.name else node.role)
         if bounds is not None and node.role in CLIPPING:
             clip = bounds if clip is None else clip.intersection(bounds)
-        if bounds is not None and (not interactive_only or node.role in INTERACTIVE):
+        listed = bounds is not None and (not interactive_only or node.role in INTERACTIVE)
+        if listed:
+            # an element met again from another root (a ribbon's open drop-down is both a
+            # window of its own and part of the ribbon's window) is listed once; its children
+            # are still walked. Within one root, nested look-alikes may differ in how they
+            # are pressed, so each is listed.
+            key = (node.role, node.name, bounds)
+            listed = seen.setdefault(key, root) == root
+        if listed:
             eid = f"e{len(out) + 1}"
             elements[eid] = element
             out.append(UIElement(
@@ -203,7 +266,8 @@ def walk(
                 hidden=hidden,
             ))
         if depth < MAX_DEPTH and node.children:
-            stack.extend((child, depth + 1, clip) for child in reversed(node.children))
+            stack.extend((child, depth + 1, clip, root) for child in reversed(node.children))
+    out.note = " ".join(filter(None, [out.note, _list_note(lists)]))
     return out, elements
 
 
@@ -222,20 +286,24 @@ def press_with(cached: Callable[[int], object]) -> tuple[int, str, str] | None:
 
 
 def root_windows(
-    scope: Literal["window", "app"], front: AppWindow, listed: list[WindowInfo]
+    scope: Literal["window", "app"], front: AppWindow, listed: list[WindowInfo],
+    popups: list[int] | tuple[int, ...] = (),
 ) -> list[int]:
-    """Handles of the windows a walk starts at: the active window; or every ordinary window of
-    its app (listed: list_windows, front to back), and the active window if it is none of them
-    (a topmost one)."""
+    """Handles of the windows a walk starts at, each once: first the app's open menus and
+    drop-downs (popups: windows.popups, front to back; a context menu is never the active
+    window), then the active window; or, for the app, every ordinary window of it (listed:
+    list_windows, front to back), after the active window if it is none of them (a topmost
+    one)."""
     if scope == "window":
         if front.window is None:
             raise BackendError(f"{front.app} has no active window readable through UI "
                                "Automation; try scope='app'.")
-        return [int(front.window.id)]
-    ids = [w.id for w in listed if w.pid == front.pid]
-    if front.window is not None and front.window.id not in ids:
-        ids.insert(0, front.window.id)
-    return [int(i) for i in ids]
+        ids = [front.window.id]
+    else:
+        ids = [w.id for w in listed if w.pid == front.pid]
+        if front.window is not None and front.window.id not in ids:
+            ids.insert(0, front.window.id)
+    return list(dict.fromkeys([*popups, *(int(i) for i in ids)]))
 
 
 def failure(hresult: int, element_id: str, app: str,
@@ -312,6 +380,17 @@ class _Client:
             request.AddProperty(p)
         return request
 
+    def has_content(self, hwnd: int) -> bool:
+        """Whether the window's element has children in the control view (a web view: whether
+        its page's tree is built). A window that has gone or does not answer has nothing to
+        wait for: True."""
+        try:
+            element = self._automation.ElementFromHandleBuildCache(hwnd, self._family)
+            found = element.GetCachedChildren()
+        except COMError:
+            return True
+        return bool(found) and found.Length > 0
+
     def roots(self, hwnds: list[int], app: str) -> list[Any]:
         """The windows' elements; a window that has closed meanwhile is left out."""
         found = []
@@ -336,16 +415,24 @@ class _Client:
                 return None
             # otherwise it has gone or its provider failed: no children
         r = element.CachedBoundingRectangle
-        value = element.GetCachedPropertyValue(VALUE)  # not a str when it has no value
+        role = role_name(element.CachedControlType)
+        cached = element.GetCachedPropertyValue
+
+        def of_pattern(available: int, prop: int) -> object:
+            return cached(prop) if cached(available) is True else None
+
         return Node(
-            role=role_name(element.CachedControlType),
+            role=role,
             name=element.CachedName or "",
-            value=value if isinstance(value, str) else "",
+            value=shown_value(cached(VALUE), role, of_pattern(HAS_TOGGLE, TOGGLE_STATE),
+                              of_pattern(HAS_SELECTION_ITEM, IS_SELECTED)),
             enabled=bool(element.CachedIsEnabled),
             focused=bool(element.CachedHasKeyboardFocus),
             bounds=rect_bounds(r.left, r.top, r.right, r.bottom),
             offscreen=bool(element.CachedIsOffscreen),
             children=children,
+            virtualized=virtualized(cached(IS_ITEM_CONTAINER), cached(HORIZONTALLY_SCROLLABLE),
+                                    cached(VERTICALLY_SCROLLABLE)),
         )
 
     def press(self, element: Any) -> bool:
@@ -370,6 +457,7 @@ class UIATree:
         self._app = ""
         self._lock = threading.Lock()
         self._uia: _Client | None = None  # made on first use
+        self._pages: set[int] = set()  # web views a walk has waited for
 
     def _client(self) -> _Client:
         enter_mta()
@@ -387,17 +475,39 @@ class UIATree:
         check: Callable[[], None] | None = None,
     ) -> ElementList:
         """check: see walk; None never ends it."""
+        check = check or _go_on
         uia = self._client()
         front = windows.front_window()
         if front is None:
             raise BackendError(NO_FRONT)
         listed = windows.list_windows() if scope == "app" else []
-        roots = uia.roots(root_windows(scope, front, listed), front.app)
+        hwnds = root_windows(scope, front, listed, windows.popups(front.pid))
+        empty = self._wait_for_pages(uia, hwnds, check)
+        roots = uia.roots(hwnds, front.app)
         out, elements = walk(roots, uia.node, interactive_only, max_elements, app=front.app,
-                             check=check or _go_on)
+                             check=check)
+        if empty:
+            out.note = " ".join(filter(None, [out.note, PAGE_NOT_READY]))
         with self._lock:
             self._elements, self._app = elements, front.app
         return out
+
+    def _wait_for_pages(self, uia: Any, hwnds: list[int], check: Callable[[], None]) -> bool:
+        """Wait up to PAGE_WAIT_S for the web views in the windows that no walk has waited for
+        yet to have elements; whether one is still empty. Each web view is waited for once: a
+        blank page stays empty."""
+        views = [view for hwnd in hwnds for view in windows.web_views(hwnd)]
+        with self._lock:
+            pending = [view for view in views if view not in self._pages]
+            self._pages.update(views)
+        deadline = time.monotonic() + PAGE_WAIT_S
+        while pending:
+            check()
+            pending = [view for view in pending if not uia.has_content(view)]
+            if not pending or time.monotonic() >= deadline:
+                break
+            time.sleep(PAGE_POLL_S)
+        return bool(pending)
 
     def _element(self, element_id: str) -> tuple[Any, str]:
         """The element of the latest tree and the app it belongs to."""

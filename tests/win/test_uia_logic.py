@@ -20,9 +20,10 @@ RPC_E_CHANGED_MODE = 0x80010106 - (1 << 32)  # an HRESULT as ctypes returns it: 
 
 
 def node(role, bounds=None, children=(), *, name="", value="", enabled=True, focused=False,
-         offscreen=False):
+         offscreen=False, virtualized=False):
     return Node(role=role, name=name, value=value, enabled=enabled, focused=focused,
-                bounds=bounds, offscreen=offscreen, children=list(children))
+                bounds=bounds, offscreen=offscreen, children=list(children),
+                virtualized=virtualized)
 
 
 def walk(tree, roots, interactive_only=True, max_elements=300):
@@ -30,13 +31,18 @@ def walk(tree, roots, interactive_only=True, max_elements=300):
 
 
 class Clock:
-    """time as walk sees it: monotonic() only moves when a test moves it."""
+    """time as walk sees it: monotonic() only moves when a test moves it, or sleep()."""
 
     def __init__(self):
         self.now = 100.0
+        self.slept = 0.0
 
     def monotonic(self):
         return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+        self.slept += seconds
 
 
 # --- the walk -------------------------------------------------------------------------------
@@ -237,7 +243,9 @@ def com_error(hresult):
 
 class FakeElement:
     """An IUIAutomationElement as _Client.node reads it: its cached properties, and the request
-    that brings its children (each request is a call to the app)."""
+    that brings its children (each request is a call to the app). A property of a pattern the
+    element does not have reads as UI Automation's default for it, as GetCachedPropertyValue
+    gives it: ToggleState Indeterminate (2), not "not supported"."""
 
     CachedBoundingRectangle = SimpleNamespace(left=10, top=20, right=60, bottom=40)
     CachedControlType = 50000
@@ -246,14 +254,15 @@ class FakeElement:
     CachedHasKeyboardFocus = 0
     CachedIsOffscreen = 0
 
-    def __init__(self, children=None, error=None):
+    def __init__(self, children=None, error=None, control_type=50000, properties=None):
         self.children = children  # None: GetCachedChildren gives NULL
         self.error = error
         self.requests = []
+        self.CachedControlType = control_type
+        self.properties = properties or {}  # id -> value; any other is its default
 
     def GetCachedPropertyValue(self, prop):
-        assert prop == uia.VALUE
-        return NOT_SUPPORTED
+        return self.properties.get(prop, UIA_DEFAULTS.get(prop, NOT_SUPPORTED))
 
     def BuildUpdatedCache(self, request):
         self.requests.append(request)
@@ -261,6 +270,14 @@ class FakeElement:
             raise self.error
         found = None if self.children is None else FakeArray(self.children)
         return SimpleNamespace(GetCachedChildren=lambda: found)
+
+
+# what UI Automation reads for an element without the pattern (or the value)
+UIA_DEFAULTS = {
+    uia.VALUE: "", uia.HAS_TOGGLE: False, uia.TOGGLE_STATE: 2, uia.HAS_SELECTION_ITEM: False,
+    uia.IS_SELECTED: False, uia.IS_ITEM_CONTAINER: False, uia.HORIZONTALLY_SCROLLABLE: False,
+    uia.VERTICALLY_SCROLLABLE: False,
+}
 
 
 @pytest.fixture
@@ -279,6 +296,74 @@ def test_a_node_and_all_its_children_take_one_request(client):
     assert (n.role, n.name, n.value, n.enabled, n.focused, n.bounds, n.offscreen) == (
         "Button", "OK", "", True, False, Rect(10, 20, 50, 20), False)
     assert client.node(FakeElement(None)).children == []  # no children: NULL
+
+
+CHECK_BOX, RADIO_BUTTON, LIST_ITEM = 50002, 50013, 50007
+ON, OFF, MIXED = 1, 0, 2  # ToggleState_On, _Off and _Indeterminate
+
+
+def test_a_check_box_or_toggle_without_a_value_shows_its_state_as_on_a_mac(client):
+    def value(control_type=50000, **props):
+        properties = {uia.HAS_TOGGLE: True, uia.TOGGLE_STATE: props["toggle"]}
+        if "value" in props:
+            properties[uia.VALUE] = props["value"]
+        return client.node(FakeElement(None, control_type=control_type,
+                                       properties=properties)).value
+
+    assert value(CHECK_BOX, toggle=ON) == "1"
+    assert value(CHECK_BOX, toggle=OFF) == "0"
+    assert value(CHECK_BOX, toggle=MIXED) == "2"
+    assert value(toggle=ON) == "1"  # a toggle button; a switch in Settings
+    assert value(toggle=ON, value="Bold") == "Bold"  # its own value comes first
+    # without the Toggle pattern, ToggleState reads as its default (2): no state to show
+    assert client.node(FakeElement(None)).value == ""
+    assert client.node(FakeElement(None, control_type=CHECK_BOX)).value == ""
+
+
+def test_a_radio_button_shows_whether_it_is_selected(client):
+    def value(control_type, selected, has_pattern=True):
+        properties = {uia.HAS_SELECTION_ITEM: has_pattern, uia.IS_SELECTED: selected}
+        return client.node(FakeElement(None, control_type=control_type,
+                                       properties=properties)).value
+
+    assert value(RADIO_BUTTON, True) == "1"
+    assert value(RADIO_BUTTON, False) == "0"
+    assert value(RADIO_BUTTON, False, has_pattern=False) == ""  # IsSelected's default
+    assert value(LIST_ITEM, True) == ""  # a selected list item or tab is left as it is
+
+
+def test_a_list_that_scrolls_and_makes_its_items_on_demand_is_virtualized(client):
+    def virtualized(container, vertical=False, horizontal=False):
+        properties = {uia.IS_ITEM_CONTAINER: container, uia.VERTICALLY_SCROLLABLE: vertical,
+                      uia.HORIZONTALLY_SCROLLABLE: horizontal}
+        return client.node(FakeElement(None, control_type=50008,
+                                       properties=properties)).virtualized
+
+    assert virtualized(True, vertical=True) is True  # File Explorer: 500 files, 23 shown
+    assert virtualized(True, horizontal=True) is True
+    assert virtualized(True) is False  # it does not scroll: every item is in view
+    assert virtualized(False, vertical=True) is False  # every item is in the tree
+    assert client.node(FakeElement(None)).virtualized is False
+
+
+def test_a_walk_notes_the_lists_that_list_only_items_near_view():
+    tree = {
+        "win": node("Window", WINDOW, ["files", "nav", "far"]),
+        "files": node("List", Rect(200, 0, 600, 600), ["f1"], name="Items View",
+                      virtualized=True),
+        "f1": node("ListItem", Rect(200, 0, 600, 20), name="file_001.txt"),
+        "nav": node("Tree", Rect(0, 0, 200, 600), name="Navigation Pane"),
+        "far": node("List", Rect(0, 0, 10, 10), name="Hidden list", virtualized=True,
+                    offscreen=True),
+    }
+    out, _ = walk(tree, ["win"])
+    assert [e.name for e in out] == ["file_001.txt"]
+    assert out.note == (
+        'List "Items View" lists only the items near its view; scroll it to list others.')
+    tree["nav"] = node("Tree", Rect(0, 0, 200, 600), name="", virtualized=True)
+    out, _ = walk(tree, ["win"])
+    assert out.note == ('List "Items View" and Tree list only the items near their view; '
+                        'scroll them to list others.')
 
 
 def test_a_node_whose_app_does_not_answer_is_none_and_one_gone_has_no_children(client):
@@ -352,6 +437,135 @@ def test_app_scope_reads_every_window_of_the_front_app():
     assert uia.root_windows("app", hidden, listed) == [10, 30]
     with pytest.raises(BackendError, match=r"^App has no active window"):
         uia.root_windows("window", hidden, listed)
+
+
+def test_a_walk_starts_at_the_app_s_open_menus_then_its_windows():
+    def window(wid, pid):
+        return WindowInfo(id=wid, app="App", pid=pid, title="", bounds=WINDOW)
+
+    listed = [window("10", 7), window("20", 8), window("30", 7)]
+    front = AppWindow(7, "App", window("30", 7))
+    assert uia.root_windows("window", front, listed, popups=[50, 60]) == [50, 60, 30]
+    assert uia.root_windows("app", front, listed, popups=[50]) == [50, 10, 30]
+    dropdown = AppWindow(7, "App", window("50", 7))  # a drop-down that took the focus
+    assert uia.root_windows("window", dropdown, listed, popups=[50]) == [50]
+    assert uia.root_windows("app", dropdown, listed, popups=[50]) == [50, 10, 30]
+
+
+def test_an_element_found_again_from_another_root_is_listed_once():
+    menu_item = node("MenuItem", Rect(10, 30, 80, 12), name="Rotate right")
+    tree = {
+        "menu": node("Menu", Rect(10, 30, 80, 60), ["item"]),
+        "item": menu_item,
+        "win": node("Window", WINDOW, ["ribbon", "same item"]),
+        "ribbon": node("Button", Rect(10, 10, 40, 20), name="Rotate"),
+        "same item": menu_item,  # the ribbon's view of its own open drop-down
+    }
+    out, ids = walk(tree, ["menu", "win"])
+    assert [(e.id, e.role, e.name) for e in out] == [
+        ("e1", "MenuItem", "Rotate right"), ("e2", "Button", "Rotate")]
+    assert ids == {"e1": "item", "e2": "ribbon"}
+
+
+class FakeClient:
+    """_Client for UIATree.tree: the windows' elements are their handles, read from tree;
+    content[v] is how many times a web view answers that it has no page yet (-1: always)."""
+
+    def __init__(self, tree, content=None):
+        self.tree = tree
+        self.content = dict(content or {})
+        self.asked_roots = []
+        self.asked_content = []
+
+    def roots(self, hwnds, app):
+        self.asked_roots.append(hwnds)
+        return hwnds
+
+    def node(self, element):
+        return self.tree[element]
+
+    def has_content(self, hwnd):
+        self.asked_content.append(hwnd)
+        left = self.content.get(hwnd, 0)
+        if left == 0:
+            return True
+        self.content[hwnd] = left - 1 if left > 0 else left
+        return False
+
+
+@pytest.fixture
+def desktop(monkeypatch):
+    """The active window 30 of App (pid 7); its open menus and web views as a test sets them."""
+    front = AppWindow(7, "App", WindowInfo(id="30", app="App", pid=7, title="", bounds=WINDOW))
+    state = SimpleNamespace(popups=[], views={})
+    monkeypatch.setattr(uia.windows, "front_window", lambda: front)
+    monkeypatch.setattr(uia.windows, "list_windows", lambda: [front.window])
+    monkeypatch.setattr(uia.windows, "popups", lambda pid: state.popups if pid == 7 else [])
+    monkeypatch.setattr(uia.windows, "web_views", lambda hwnd: state.views.get(hwnd, []))
+    clock = Clock()
+    monkeypatch.setattr(uia, "time", clock)
+    state.clock = clock
+    return state
+
+
+def tree_with(client):
+    t = uia.UIATree()
+    t._client = lambda: client
+    return t
+
+
+PAGE_TREE = {
+    30: node("Window", WINDOW, ["reload", 31]),
+    "reload": node("Button", Rect(10, 10, 20, 20), name="Reload"),
+    31: node("Document", Rect(0, 40, 800, 560), name="Page"),
+    50: node("Menu", Rect(100, 100, 120, 80), ["copy"]),
+    "copy": node("MenuItem", Rect(100, 100, 120, 20), name="Copy"),
+}
+
+
+def test_ui_tree_reads_the_app_s_open_menu_before_its_window(desktop):
+    desktop.popups = [50]
+    client = FakeClient(PAGE_TREE)
+    out = tree_with(client).tree("window", True, 300)
+    assert client.asked_roots == [[50, 30]]
+    assert [e.name for e in out] == ["Copy", "Reload", "Page"]
+
+
+def test_ui_tree_waits_for_a_new_web_page_once(desktop):
+    desktop.views = {30: [31]}
+    client = FakeClient(PAGE_TREE, content={31: 2})  # the page shows on the third ask
+    t = tree_with(client)
+    out = t.tree("window", True, 300)
+    assert client.asked_content == [31, 31, 31]
+    assert desktop.clock.slept == pytest.approx(2 * uia.PAGE_POLL_S)
+    assert [e.name for e in out] == ["Reload", "Page"] and out.note == ""
+    t.tree("window", True, 300)
+    assert client.asked_content == [31, 31, 31]  # a web view is waited for once
+
+
+def test_a_web_page_that_stays_empty_is_waited_for_once_and_noted(desktop):
+    desktop.views = {30: [31]}
+    client = FakeClient(PAGE_TREE, content={31: -1})
+    t = tree_with(client)
+    out = t.tree("window", True, 300)
+    assert (uia.PAGE_WAIT_S - 1e-6 <= desktop.clock.slept
+            <= uia.PAGE_WAIT_S + uia.PAGE_POLL_S + 1e-6)  # up to one poll more
+    assert out.note == uia.PAGE_NOT_READY
+    slept = desktop.clock.slept
+    again = t.tree("window", True, 300)
+    assert again.note == "" and desktop.clock.slept == slept
+
+
+def test_a_stop_ends_the_wait_for_a_web_page(desktop):
+    desktop.views = {30: [31]}
+    control = Control(HeldRegistry())
+    client = FakeClient(PAGE_TREE, content={31: -1})
+    t = tree_with(client)
+    check = control.watch()
+    control.stop("hotkey")
+    with pytest.raises(Stopped):
+        t.tree("window", True, 300, check)
+    assert client.asked_roots == []
 
 
 def test_com_errors_say_what_to_do():

@@ -368,6 +368,39 @@ def test_bars_and_hosts_of_the_shell_process_are_shell_windows(desk):
     assert desk.shell_asked == 0  # it lists app windows only
 
 
+def test_popups_are_an_app_s_open_menus_and_drop_downs_front_to_back(desk):
+    desk.add(1, pid=10, cls="Chrome_WidgetWin_1", ex_style=TOOL | TOPMOST, owner=3)  # a menu
+    desk.add(2, pid=40, cls="#32768", ex_style=TOOL | TOPMOST)  # another app's menu
+    desk.add(3, pid=10, title="a.txt - Notepad")  # an ordinary window
+    desk.add(4, pid=10, cls="#32768", ex_style=TOOL | TOPMOST)  # owned by no window
+    desk.add(5, pid=10, cls="Net UI Tool Window", ex_style=TOOL | TOPMOST, visible=False)
+    desk.add(6, pid=10, cls="Net UI Tool Window", ex_style=TOOL | TOPMOST, cloaked=True)
+    desk.add(7, pid=OWN, cls="#32768", ex_style=TOOL | TOPMOST)  # this process's own
+    assert windows.popups(10) == [1, 4]
+    assert windows.popups(99) == []
+
+
+def test_the_shell_s_menus_are_its_popups_but_its_bars_are_not(desk):
+    desk.add(1, pid=20, cls="Progman", title="Program Manager")  # the shell window
+    desk.add(2, pid=20, cls="Shell_TrayWnd", ex_style=TOOL | TOPMOST)
+    desk.add(3, pid=20, cls="#32768", ex_style=TOOL | TOPMOST)  # a folder's context menu
+    desk.add(4, pid=20, cls="CabinetWClass", title="Documents")
+    desk.shell = 1
+    assert windows.popups(20) == [3]
+
+
+def test_web_views_are_the_chromium_content_windows_inside_a_window(desk):
+    desk.add(1, pid=10, cls="Chrome_WidgetWin_1", title="Page - Google Chrome")
+    desk.add_child(1, 11, "Chrome_RenderWidgetHostHWND", 10)
+    desk.add_child(1, 12, "Intermediate D3D Window", 10)
+    desk.add_child(1, 13, "Chrome_RenderWidgetHostHWND", 10)
+    desk.add_child(1, 14, "Chrome_RenderWidgetHostHWND", 10)
+    desk.windows[14]["visible"] = False  # a page in a hidden view: it shows nothing to wait for
+    desk.add(2, pid=10, title="a.txt - Notepad")
+    assert windows.web_views(1) == [11, 13]
+    assert windows.web_views(2) == []
+
+
 def test_without_a_shell_no_window_is_a_shell_window(desk):
     desk.add(2, pid=20, cls="Shell_TrayWnd", ex_style=TOOL | TOPMOST)
     desk.hit = desk.foreground = 2

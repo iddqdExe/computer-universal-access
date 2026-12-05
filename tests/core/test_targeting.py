@@ -130,6 +130,20 @@ def test_a_different_app_is_the_wrong_target(fake):
     assert str(e.value) == 'it would go to Notes "Ideas", not to the target "Finder"'
 
 
+def test_a_target_that_is_only_the_window_s_title_says_what_a_target_takes(fake):
+    calculator = WindowInfo(id="5442114", app="Windows Calculator", pid=50, title="Calculator",
+                            bounds=Rect(0, 0, 100, 100), exe="win32calc")
+    with pytest.raises(WrongTarget) as e:
+        check_target(fake, "calculator", AppWindow(50, "Windows Calculator", calculator))
+    assert str(e.value) == (
+        'it would go to Windows Calculator "Calculator", not to the target "calculator", which '
+        'is the title of its window; a target is the app ("Windows Calculator" or "win32calc") '
+        'or a window id (5442114)')
+    with pytest.raises(WrongTarget) as e:  # no exe name on a Mac
+        check_target(fake, "Ideas", AppWindow(42, "Notes", NOTES))
+    assert str(e.value).endswith('a target is the app ("Notes") or a window id (21)')
+
+
 def test_a_window_target_takes_its_menus_and_sheets(fake):
     fake.windows = [DOCS, HOME]
     check_target(fake, "11", AppWindow(9, "Finder", MENU))

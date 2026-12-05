@@ -30,6 +30,7 @@ MENU_CLASS = "#32768"
 ABOVE_CLASSES = frozenset({MENU_CLASS, "Shell_TrayWnd", "Shell_SecondaryTrayWnd"})
 DESKTOP_CLASSES = frozenset({"Progman", "WorkerW"})
 UWP_FRAME_CLASS = "ApplicationFrameWindow"
+WEB_VIEW_CLASS = "Chrome_RenderWidgetHostHWND"  # where a Chromium-based program shows a page
 UNASSIGNED_VK = 0xE8  # a key no keyboard layout and no program uses
 _GW_OWNER, _GA_ROOT, _GWL_EXSTYLE, _SW_RESTORE = 4, 2, -20, 9
 _HWND_TOP, _SWP_NOSIZE, _SWP_NOMOVE, _SWP_ASYNCWINDOWPOS = 0, 0x0001, 0x0002, 0x4000
@@ -101,6 +102,23 @@ def list_windows() -> list[WindowInfo]:
                 names[raw.pid] = procs.process_names(raw.pid)
             found.append(to_info(raw, *names[raw.pid], 0))
     return found
+
+
+def popups(pid: int) -> list[int]:
+    """Handles of the app's windows above ordinary windows, front to back: its open menus and
+    drop-downs (a context menu takes no focus, so it is not the active window), and any topmost
+    window of it. Never a shell window: the taskbar shares a process with File Explorer."""
+    own = os.getpid()
+    above = [raw for raw in _shown() if raw.pid == pid and layer_of(raw, own) == 1]
+    shell = shell_pid() if above else None  # asked only when there is something to tell
+    return [raw.hwnd for raw in above if not is_shell(raw, 1, shell)]
+
+
+def web_views(hwnd: int) -> list[int]:
+    """The shown child windows of a window that show web content in a Chromium-based program
+    (Chrome, Edge, Electron apps)."""
+    return [child for child in _enumerate(api.user32.EnumChildWindows, hwnd)
+            if _class_name(child) == WEB_VIEW_CLASS and api.user32.IsWindowVisible(child)]
 
 
 def window_at(gx: float, gy: float) -> WindowInfo | None:
