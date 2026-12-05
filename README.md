@@ -8,7 +8,7 @@ setups where built-in computer use is not available.
 The server is called `computer`, and its command is `cua-mcp`. It runs locally over stdio and
 sends nothing anywhere except to the Claude Code session that started it.
 
-> **Status: 0.1, macOS only.** Developed and tested on macOS 27 on Apple Silicon with two
+> **Status: 0.2, macOS only.** Developed and tested on macOS 27 on Apple Silicon with two
 > displays. Older macOS versions are untested. Windows support is planned.
 
 ## What it can do
