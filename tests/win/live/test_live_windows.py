@@ -20,6 +20,7 @@ pytestmark = pytest.mark.live
 
 WM_CLOSE = 0x0010
 SW_MINIMIZE = 6
+MONITOR_DEFAULTTONEAREST = 2
 WAIT_S = 3.0  # a window may be shown, or come to the front, a moment later
 TITLE_BAR_MAX = 60  # pixels at 96 DPI
 
@@ -122,11 +123,31 @@ def test_dialog_is_owned_by_target(backend, target):
         api.user32.PostMessageW(dialog, WM_CLOSE, 0, 0)
 
 
+def on_screen_centre(r):
+    """The centre of the part of r on its monitor; None if no part of it is on one.
+
+    An auto-hidden taskbar lies mostly off its monitor: only a 2 px strip of it is on screen,
+    and the centre of its whole rectangle is on no monitor."""
+    monitor = api.user32.MonitorFromRect(ctypes.byref(r), MONITOR_DEFAULTTONEAREST)
+    info = api.MONITORINFOEXW(cbSize=ctypes.sizeof(api.MONITORINFOEXW))
+    if not monitor or not api.user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
+        return None
+    m = info.rcMonitor
+    left, top = max(r.left, m.left), max(r.top, m.top)
+    right, bottom = min(r.right, m.right), min(r.bottom, m.bottom)
+    if left >= right or top >= bottom:
+        return None
+    return (left + right) // 2, (top + bottom) // 2
+
+
 def test_window_at_the_taskbar_is_a_shell_window(backend):  # reads only: no input is sent
     taskbar = api.user32.FindWindowExW(None, None, "Shell_TrayWnd", None)
     r = api.RECT()
     if not taskbar or not api.user32.GetWindowRect(taskbar, ctypes.byref(r)):
         unmet("no taskbar")
-    w = backend.window_at((r.left + r.right) // 2, (r.top + r.bottom) // 2)
+    point = on_screen_centre(r)
+    if point is None:
+        unmet("no part of the taskbar is on a monitor")
+    w = backend.window_at(*point)
     assert w is not None and (w.id, w.layer, w.shell, w.exe) == (
         str(taskbar), 1, True, "explorer"), w
