@@ -159,6 +159,8 @@ class TestWindow:
             NSMakeRect(x, y, self.WIDTH, self.HEIGHT), NSWindowStyleMaskTitled,
             NSBackingStoreBuffered, False,
         )
+        # AppKit may pull a window created on another display onto the main one: place it after
+        self.window.setFrameOrigin_((x, y))
         self.window.setTitle_(title)
         if floating:  # above other apps, so test clicks cannot land elsewhere
             self.window.setLevel_(NSFloatingWindowLevel)
