@@ -2,7 +2,7 @@ import pytest
 
 from cua.core.actions import CLICK_HOLD_S, Actions
 from cua.core.backend import BackendError
-from cua.core.control import Control, Stopped
+from cua.core.control import CallScope, Control, Interrupted, Stopped
 from cua.core.held import HeldRegistry
 from cua.core.keys import KeyNameError, parse_combo
 from cua.fake import FakeBackend
@@ -195,3 +195,24 @@ def test_long_unicode_text_can_be_stopped_between_chunks(fake, held, control):
     with pytest.raises(Stopped):
         act.type_text("x" * 500)
     assert len(typed) == 1 and len(typed[0]) < 500
+
+
+@pytest.mark.parametrize("how", ["stop", "cancel"])
+def test_a_stop_or_cancel_during_the_click_hold_still_releases_the_button(fake, held, control,
+                                                                          how):
+    """The button is pressed before the hold; whatever ends the hold, the release goes out."""
+    scope = CallScope()
+
+    def hold(seconds):
+        if how == "stop":
+            control.stop("hotkey")
+        else:
+            control.cancel(scope)
+        control.check()  # as control.sleep does once it wakes
+
+    act = Actions(fake, held, control, sleep=hold)
+    with control.call_scope(scope), pytest.raises((Stopped, Interrupted)):
+        act.click(10, 20, count=2, modifiers=("shift",))
+    assert of(fake, "mouse_button") == [("mouse_button", "left", True, 10, 20, 1),
+                                        ("mouse_button", "left", False, 10, 20, 1)]
+    assert held.held() == [] and of(fake, "key")[-1] == ("key", "shift", False)
