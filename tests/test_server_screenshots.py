@@ -491,3 +491,22 @@ async def test_instructions_mention_menus_past_the_window():
     from cua.server import INSTRUCTIONS
 
     assert "menus and sheets that reach past it" in " ".join(INSTRUCTIONS.split())
+
+
+async def test_an_untitled_popup_of_the_app_keeps_window_mode_and_widens_it(server, runtime,
+                                                                            notes):
+    popup = WindowInfo("p1", "Notes", 42, "", Rect(150, 130, 600, 700))  # down to 830
+    async with Client(server) as c:
+        await c.call_tool("screenshot", {"window": "w7"})
+        notes.windows = [popup, NOTES]
+        r = await c.call_tool("type_text", {"text": "wiki"})
+    assert caption(r).startswith('window "Ideas" of Notes') and "in front" not in caption(r)
+    assert frame_region(runtime) == Rect(100, 100, 800, 730) and WIDENED in caption(r)
+
+
+async def test_an_untitled_tooltip_is_not_reported_as_covering(server, notes):
+    tip = WindowInfo("t1", "Notes", 42, "", Rect(300, 300, 200, 30))
+    notes.windows = [tip, NOTES]
+    async with Client(server) as c:
+        r = await c.call_tool("screenshot", {"window": "w7"})
+    assert "covered" not in text(r)

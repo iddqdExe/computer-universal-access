@@ -8,6 +8,7 @@ through the backend.
 from __future__ import annotations
 
 import time
+from collections.abc import Sequence
 
 from .backend import AppWindow, Backend, BackendError, WindowInfo, is_helper
 from .control import Control
@@ -55,28 +56,45 @@ def _sheet_of(w: WindowInfo, tw: WindowInfo) -> bool:
             and 0 <= w.bounds.y - tw.bounds.y <= SHEET_TOP_MAX)
 
 
-def part_of(w: WindowInfo, tw: WindowInfo) -> bool:
-    """w is tw itself, one of its app's menus and pop-ups (above ordinary windows), its sheet
-    or a tiny helper window over it (an autocorrect bubble); never the app's desktop (below
-    them) or another window of the app."""
+def _popup_of(w: WindowInfo, tw: WindowInfo, windows: Sequence[WindowInfo]) -> bool:
+    """An untitled ordinary window over tw with no titled window of the app between them
+    (windows: front to back), such as Chrome's address bar suggestions, a tab's hover card or
+    a link's tooltip; an untitled sheet of another window over tw is not. Only while titles
+    can be read (tw has one): without Screen Recording permission every title is empty."""
+    if w.title or not tw.title or not w.bounds.overlaps(tw.bounds):
+        return False
+    ids = [o.id for o in windows]
+    if w.id not in ids or tw.id not in ids or ids.index(w.id) > ids.index(tw.id):
+        return False
+    between = windows[ids.index(w.id) + 1:ids.index(tw.id)]
+    return not any(o.pid == tw.pid and o.layer == 0 and o.title for o in between)
+
+
+def part_of(w: WindowInfo, tw: WindowInfo, windows: Sequence[WindowInfo]) -> bool:
+    """w is tw itself, one of its app's menus and pop-ups (above ordinary windows, or untitled
+    right over it), its sheet or a tiny helper window over it (an autocorrect bubble); never
+    the app's desktop (below them) or another window of the app. windows: the on-screen
+    windows, front to back, that w and tw are among."""
     if w.id == tw.id:
         return True
     if w.pid != tw.pid:
         return False
     if w.layer != 0:
         return w.layer > 0
-    return _sheet_of(w, tw) or (is_helper(w) and w.bounds.overlaps(tw.bounds))
+    return (_sheet_of(w, tw) or (is_helper(w) and w.bounds.overlaps(tw.bounds))
+            or _popup_of(w, tw, windows))
 
 
 def check_target(backend: Backend, target: str, r: AppWindow | None) -> None:
     """target: an app name (any case) or a window id from list_windows. A window takes its own
     menus, pop-ups and sheets."""
     if target.isdigit():
-        tw = next((w for w in backend.list_windows() if w.id == target), None)
+        windows = backend.list_windows()
+        tw = next((w for w in windows if w.id == target), None)
         if tw is None:
             raise WrongTarget(f"window {target} is not on screen (call list_windows)")
         w = r.window if r is not None else None
-        if w is not None and part_of(w, tw):
+        if w is not None and part_of(w, tw, windows):
             return
     elif r is not None and r.app.casefold() == target.casefold():
         return
@@ -84,8 +102,15 @@ def check_target(backend: Backend, target: str, r: AppWindow | None) -> None:
 
 
 def _active(backend: Backend, window_id: str) -> bool:
+    """The window is the active one, or a part of it (a sheet, a pop-up) is on top of it."""
     front = backend.front_window()
-    return front is not None and front.window is not None and front.window.id == window_id
+    if front is None or front.window is None:
+        return False
+    if front.window.id == window_id:
+        return True
+    windows = backend.list_windows()
+    tw = next((w for w in windows if w.id == window_id), None)
+    return tw is not None and part_of(front.window, tw, windows)
 
 
 def wait_active(backend: Backend, control: Control, window_id: str) -> bool:

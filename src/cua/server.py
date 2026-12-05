@@ -176,7 +176,7 @@ def frame_parts(w: WindowInfo, windows: list[WindowInfo]) -> list[WindowInfo]:
     """The parts of window w (its app's menus, pop-ups, sheets and helpers) that touch it or a
     part already taken, so a submenu beside its menu comes too, an icon of the app in the
     menu bar does not."""
-    candidates = [o for o in windows if o.id != w.id and part_of(o, w)]
+    candidates = [o for o in windows if o.id != w.id and part_of(o, w, windows)]
     taken = [w]
     grew = True
     while grew:
@@ -407,7 +407,7 @@ class Runtime:
         windows in front of it, for the caption."""
         region = functools.reduce(
             Rect.union, (p.bounds for p in frame_parts(w, self.all_windows())), w.bounds)
-        note = _covered_note(w, [o for o in above if not part_of(o, w)],
+        note = _covered_note(w, [o for o in above if not part_of(o, w, [*above, w])],
                              self.backend.displays())
         if region != w.bounds:
             note += WIDENED_NOTE
@@ -438,7 +438,7 @@ class Runtime:
         else:
             front = self.backend.front_window()
             if front is not None and (front.pid != w.pid or (
-                    front.window is not None and not part_of(front.window, w))):
+                    front.window is not None and not part_of(front.window, w, windows))):
                 reason = f"{describe(front)} is now in front"
                 if front.window is not None:
                     b = front.window.bounds
