@@ -9,6 +9,8 @@ A second button fades the window from white to dark grey over ANIMATION_S, print
 on a mouse down; like a Finder list it takes no first click in an inactive window. A third
 one turns it dark grey at once, but only DELAY_S after the press, printing "scheduled"
 and "changed". Its menu bar has two menus, "Alpha" and "Beta", for menu-tracking tests.
+With --popup the window also has a pop-up button of POPUP_ITEMS items, whose menu reaches
+far below the window; choosing an item prints "chose <item>".
 """
 
 from __future__ import annotations
@@ -26,6 +28,7 @@ from AppKit import (
     NSMenu,
     NSMenuItem,
     NSObject,
+    NSPopUpButton,
     NSScreen,
     NSTimer,
     NSView,
@@ -42,6 +45,7 @@ DELAY_TITLE = "Later"
 DELAY_S = 0.5  # like a window that opens a moment after a shortcut
 MENUS = {"Alpha": ["One", "Two"], "Beta": ["Three", "Four"]}
 PAD = (310, 80, 80, 40)  # x, y (from the bottom), width, height in the 400x200 content
+POPUP_ITEMS = [f"Item {k}" for k in range(1, 21)]
 
 
 class _Target(NSObject):
@@ -56,6 +60,9 @@ class _Target(NSObject):
 
     def pressed_(self, sender):
         print(self.label, flush=True)
+
+    def chose_(self, sender):
+        print(f"chose {sender.titleOfSelectedItem()}", flush=True)
 
     def animate_(self, sender):
         print("animating", flush=True)
@@ -108,7 +115,15 @@ def _button(window, title, target, action, y) -> None:
     window.contentView().addSubview_(button)
 
 
-def _window(title: str, x: float, y: float, label: str):
+def _popup(window, target) -> None:
+    popup = NSPopUpButton.alloc().initWithFrame_pullsDown_(NSMakeRect(310, 140, 80, 26), False)
+    popup.addItemsWithTitles_(POPUP_ITEMS)
+    popup.setTarget_(target)
+    popup.setAction_("chose:")
+    window.contentView().addSubview_(popup)
+
+
+def _window(title: str, x: float, y: float, label: str, popup: bool = False):
     w, h = 400, 200
     window = NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(
         NSMakeRect(x, y, w, h), NSWindowStyleMaskTitled, NSBackingStoreBuffered, False,
@@ -124,6 +139,8 @@ def _window(title: str, x: float, y: float, label: str):
     pad = _Pad.alloc().initWithFrame_(NSMakeRect(PAD[0], PAD[1], PAD[2], PAD[3]))
     pad.label = label.replace("pressed", "clicked")
     window.contentView().addSubview_(pad)
+    if popup:
+        _popup(window, target)
     window.makeKeyAndOrderFront_(None)
     return window, target
 
@@ -133,6 +150,7 @@ def main() -> None:
     parser.add_argument("--title", default=TITLE)
     parser.add_argument("--windows", type=int, default=1)
     parser.add_argument("--dx", type=float, default=0.0)
+    parser.add_argument("--popup", action="store_true")
     args = parser.parse_args()
     app = NSApplication.sharedApplication()
     app.setActivationPolicy_(NSApplicationActivationPolicyRegular)
@@ -145,7 +163,7 @@ def main() -> None:
         single = args.windows == 1
         keep.append(_window(args.title if single else f"{args.title} {k}",
                             x + 40 * (k - 1), y - 40 * (k - 1),
-                            "pressed" if single else f"pressed {k}"))
+                            "pressed" if single else f"pressed {k}", args.popup))
     app.finishLaunching()
     print("ready", flush=True)
     app.run()

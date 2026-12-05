@@ -696,12 +696,14 @@ async def test_a_region_clipped_at_a_gap_says_what_it_shows(tmp_path):
     assert "clipped" in text(r)
 
 
-async def test_after_a_click_in_a_frame_the_screenshot_shows_where_it_landed(server, fake, runtime):
+async def test_a_display_screenshot_after_a_click_in_a_frame_shows_where_it_landed(
+    server, fake, runtime
+):
     fake.windows = [WindowInfo("w7", "Notes", 42, "Ideas", Rect(-300, 100, 800, 600))]
     async with Client(server) as c:
         await c.call_tool("screenshot", {"window": "w7"})  # home: display 1 (its centre)
         x, y = runtime.last_space["frame"].from_global(-100, 300)  # on display 2
-        r = await c.call_tool("click", {"x": x, "y": y})
+        r = await c.call_tool("click", {"x": x, "y": y, "screenshot": "display"})
     assert r.content[1].text.startswith('display 2 "Ext"')
 
 
@@ -745,12 +747,12 @@ async def test_a_too_large_high_detail_png_is_sent_as_jpeg(server, monkeypatch):
     assert r.content[1].mime_type == "image/jpeg"
 
 
-async def test_a_click_at_the_cursor_in_a_frame_shows_its_display(server, fake):
+async def test_a_click_at_the_cursor_in_a_frame_shows_its_display_on_request(server, fake):
     fake.windows = [WindowInfo("w7", "Notes", 42, "Ideas", Rect(-1000, 100, 400, 300))]
     async with Client(server) as c:
         await c.call_tool("screenshot", {"window": "w7"})
         await c.call_tool("mouse_move", {"x": 10, "y": 10, "screenshot": False})
-        r = await c.call_tool("click", {})
+        r = await c.call_tool("click", {"screenshot": "display"})
     assert r.content[1].text.startswith('display 2 "Ext"')
 
 
@@ -762,10 +764,10 @@ async def test_scroll_in_a_region_takes_its_pixels(server, fake):
     assert scroll[1:3] == pytest.approx((100 * 1728 / 1333, 100 * 1117 / 862))
 
 
-async def test_plain_screenshot_after_a_window_shows_its_display(server, fake):
-    fake.windows = [WindowInfo("w7", "Notes", 42, "Ideas", Rect(-1000, 100, 400, 300))]
+async def test_plain_screenshot_after_a_region_shows_its_display(server):
     async with Client(server) as c:
-        await c.call_tool("screenshot", {"window": "w7"})
+        await c.call_tool("screenshot", {"display": 2})
+        await c.call_tool("screenshot", {"region": [100, 100, 300, 200]})
         r = await c.call_tool("screenshot", {})
     assert text(r).startswith('display 2 "Ext"')
 

@@ -53,3 +53,13 @@ def test_tiny_windows_on_top_are_not_the_active_window():
     bubble = [WindowInfo("33649", "TextEdit", 7, "", Rect(183, 200, 60, 22)),
               WindowInfo("33648", "TextEdit", 7, "", Rect(175, 184, 75, 45))]
     assert windows._active_window(7, [*bubble, doc]) is doc
+
+
+def test_list_all_windows_skips_own_transparent_and_window_server():
+    infos = [info("Python", 1, 0, 0, 800, 600, number=1),
+             info("Notes", 42, 400, 500, 200, 400, layer=101, number=2),
+             info("Window Server", 77, 0, 0, 1728, 33, layer=24, number=3),
+             info("Ghost", 8, 0, 0, 800, 600, alpha=0.0, number=4),
+             info("Notes", 42, 100, 100, 800, 600, name="Ideas", number=5)]
+    found = windows._visible(infos, own_pid=1)
+    assert [(w.id, w.layer) for w in found] == [("2", 101), ("5", 0)]

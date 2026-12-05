@@ -130,3 +130,9 @@ class Backend(Protocol):
     def activate_app(self, pid: int) -> None: ...
     # The app Claude Code runs in: the outermost regular GUI app above this process.
     def host_app_pid(self) -> int | None: ...
+
+
+# Optional, looked up with getattr; a backend without it (or raising Unsupported) gives
+# window screenshots that do not reach past the window for its menus:
+#   list_all_windows() -> list[WindowInfo]: on-screen windows of every layer (menus and
+#   pop-ups too), front to back, without own, Window Server and fully transparent windows.

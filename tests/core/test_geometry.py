@@ -101,3 +101,22 @@ def test_frame_across_two_displays_takes_the_density_under_its_centre():
 def test_frame_off_every_display_is_an_error():
     with pytest.raises(CoordinateError, match="not on any display"):
         space_for_frame(Rect(5000, 5000, 100, 100), assign_indexes([MAIN]), "fp", "normal")
+
+
+def test_space_for_display_scales_the_image():
+    d = assign_indexes([MAIN])[0]
+    assert (space_for_display(d, "fp").image_width, space_for_display(d, "fp").image_height) \
+        == (1333, 862)
+    half = space_for_display(d, "fp", 0.5)
+    assert (half.image_width, half.image_height) == (666, 431)
+    everything = space_for_all(assign_indexes([MAIN, EXT_RIGHT]), "fp", 0.5)
+    full = space_for_all(assign_indexes([MAIN, EXT_RIGHT]), "fp")
+    assert everything.image_width == full.image_width // 2
+
+
+def test_space_for_frame_scales_its_density():
+    ds = assign_indexes([MAIN])
+    full = space_for_frame(Rect(100, 100, 800, 600), ds, "fp", "normal")
+    half = space_for_frame(Rect(100, 100, 800, 600), ds, "fp", "normal", 0.5)
+    assert (full.image_width, full.image_height) == (617, 463)
+    assert (half.image_width, half.image_height) == (309, 231)

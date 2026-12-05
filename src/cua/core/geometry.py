@@ -111,17 +111,23 @@ class ImageSpace:
         )
 
 
-def space_for_display(d: Display, fingerprint: str) -> ImageSpace:
-    w, h = fit_size(*d.pixel_size)
+def _scaled(size: tuple[int, int], scale: float) -> tuple[int, int]:
+    return max(1, math.floor(size[0] * scale)), max(1, math.floor(size[1] * scale))
+
+
+def space_for_display(d: Display, fingerprint: str, scale: float = 1.0) -> ImageSpace:
+    """scale: a smaller overview image (0.25..1.0 of the usual size)."""
+    w, h = _scaled(fit_size(*d.pixel_size), scale)
     return ImageSpace(d.index, d.bounds, w, h, fingerprint)
 
 
-def space_for_all(displays: list[Display], fingerprint: str) -> ImageSpace:
+def space_for_all(displays: list[Display], fingerprint: str, scale: float = 1.0) -> ImageSpace:
     region = displays[0].bounds
     for d in displays[1:]:
         region = region.union(d.bounds)
-    scale = max(d.scale for d in displays)
-    w, h = fit_size(round(region.width * scale), round(region.height * scale))
+    density = max(d.scale for d in displays)
+    w, h = _scaled(fit_size(round(region.width * density), round(region.height * density)),
+                   scale)
     return ImageSpace("all", region, w, h, fingerprint)
 
 
@@ -146,12 +152,13 @@ def home_display(region: Rect, displays: list[Display]) -> Display:
 
 
 def space_for_frame(
-    region: Rect, displays: list[Display], fingerprint: str, detail: Literal["normal", "high"]
+    region: Rect, displays: list[Display], fingerprint: str, detail: Literal["normal", "high"],
+    scale: float = 1.0,
 ) -> ImageSpace:
     """Image space of a window or region, clipped to the screens it overlaps.
 
     normal keeps the pixel density of its display's screenshot (cost grows with area);
-    high uses native pixels. Both stay within fit_size's limits.
+    high uses native pixels. Both stay within fit_size's limits. scale shrinks normal.
     """
     if region.width <= 0 or region.height <= 0:
         raise CoordinateError("A window or region needs a positive width and height.")
@@ -166,7 +173,7 @@ def space_for_frame(
     if detail == "high":
         density = max(d.scale for d in touched)
     else:
-        density = space_for_display(home, fingerprint).image_width / home.bounds.width
+        density = space_for_display(home, fingerprint).image_width / home.bounds.width * scale
     w, h = fit_size(max(1, round(clipped.width * density)),
                     max(1, round(clipped.height * density)))
     return ImageSpace("frame", clipped, w, h, fingerprint)

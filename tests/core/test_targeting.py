@@ -239,3 +239,34 @@ def test_a_window_target_takes_the_tiny_windows_of_its_app_over_it(fake):
     fake.windows = [BUBBLE, BUBBLE_FRAME, DOC]
     check_target(fake, "33575", AppWindow(38172, "TextEdit", BUBBLE))
     check_target(fake, "33575", AppWindow(38172, "TextEdit", BUBBLE_FRAME))
+
+
+# Measured on macOS 27 (2026-12-05): Chrome's address bar suggestions, a tab's hover card and a
+# link's tooltip are ordinary (layer 0) untitled windows of Chrome over the browser window.
+BROWSER = WindowInfo("36272", "Google Chrome", 2741, "Wikipedia", Rect(0, 33, 900, 650))
+SUGGEST = WindowInfo("36280", "Google Chrome", 2741, "", Rect(60, 70, 700, 300))
+
+
+def test_a_window_target_takes_an_untitled_popup_of_its_app_over_it(fake):
+    fake.windows = [SUGGEST, BROWSER]
+    check_target(fake, "36272", AppWindow(2741, "Google Chrome", SUGGEST))
+
+
+def test_an_untitled_window_of_the_app_away_from_the_target_is_not_its_part(fake):
+    away = WindowInfo("36281", "Google Chrome", 2741, "", Rect(1000, 100, 300, 200))
+    fake.windows = [away, BROWSER]
+    with pytest.raises(WrongTarget):
+        check_target(fake, "36272", AppWindow(2741, "Google Chrome", away))
+
+
+def test_untitled_windows_are_not_parts_when_titles_cannot_be_read(fake):
+    blind = WindowInfo("36272", "Google Chrome", 2741, "", BROWSER.bounds)  # no Screen Recording
+    fake.windows = [SUGGEST, blind]
+    with pytest.raises(WrongTarget):
+        check_target(fake, "36272", AppWindow(2741, "Google Chrome", SUGGEST))
+
+
+def test_a_window_with_its_own_popup_on_top_counts_as_active(fake, control):
+    fake.windows, fake.front = [SUGGEST, BROWSER], 2741
+    note = bring_forward(fake, control, AppWindow(2741, "Google Chrome", BROWSER), ())
+    assert note == "" and not [c for c in fake.calls if c[0] == "focus_window"]
