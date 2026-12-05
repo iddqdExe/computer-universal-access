@@ -3,7 +3,14 @@ import time
 
 import pytest
 
-from cua.core.control import CallScope, Control, InstanceLock, Interrupted, Stopped
+from cua.core.control import (
+    CallScope,
+    Control,
+    ControlClaim,
+    InstanceLock,
+    Interrupted,
+    Stopped,
+)
 from cua.core.held import HeldRegistry
 
 
@@ -47,6 +54,64 @@ def test_instance_lock(tmp_path):
     a.release()
     assert b.acquire()
     b.release()
+
+
+class FakeLock:
+    """InstanceLock: held by another server while other is True."""
+
+    def __init__(self, other=False, delay=0.0):
+        self.other = other
+        self.delay = delay
+        self.acquired = 0
+
+    def acquire(self):
+        time.sleep(self.delay)
+        if self.other:
+            return False
+        self.acquired += 1
+        return True
+
+
+def test_control_is_taken_at_the_first_take_and_kept():
+    lock, taken = FakeLock(), []
+    claim = ControlClaim(lock, lambda: taken.append("ui"))
+    assert not claim.taken and lock.acquired == 0  # nothing is taken at start
+    assert claim.take() and claim.take()
+    assert claim.taken and lock.acquired == 1 and taken == ["ui"]
+
+
+def test_control_another_server_holds_is_taken_once_it_lets_go():
+    lock, taken = FakeLock(other=True), []
+    claim = ControlClaim(lock, lambda: taken.append("ui"))
+    assert not claim.take() and not claim.take()
+    assert not claim.taken and taken == []
+    lock.other = False  # the controlling server exited
+    assert claim.take() and taken == ["ui"]
+
+
+def test_two_calls_taking_control_at_once_take_it_once_and_both_wait_for_on_taken():
+    lock, taken, done = FakeLock(delay=0.05), [], []
+    claim = ControlClaim(lock, lambda: (time.sleep(0.05), taken.append("ui")))
+
+    def act():
+        done.append((claim.take(), list(taken)))
+
+    threads = [threading.Thread(target=act) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert lock.acquired == 1 and taken == ["ui"]
+    assert done == [(True, ["ui"]), (True, ["ui"])]  # neither went on before the UI was up
+
+
+def test_a_failure_on_taking_control_is_reported_and_control_is_still_taken(capsys):
+    def broken():
+        raise OSError("no tray")
+
+    claim = ControlClaim(FakeLock(), broken)
+    assert claim.take() and claim.taken
+    assert "no tray" in capsys.readouterr().err
 
 
 def _sleep_in_call(c, scope, seconds, outcome):

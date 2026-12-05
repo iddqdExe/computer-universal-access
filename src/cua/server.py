@@ -72,6 +72,8 @@ KEY_STEPS = frozenset({"key", "key_down", "type", "move_relative"})  # checked i
 OBSERVER_MESSAGE = (
     "Another Claude Code session controls this computer; only viewing tools work here."
 )
+VIEWING_MODE = ("mode: viewing (takes control at its first action, unless another session "
+                "controls this computer)")
 LAYOUT_CHANGED = "Display layout changed since the last screenshot; take a new screenshot."
 OUT_OF_VIEW = "out of view (scroll to it)"
 # macOS pushes the cursor out from under the notch, so a press there lands beside it.
@@ -222,6 +224,10 @@ class Runtime:
     elements: dict[str, UIElement] = field(default_factory=dict)
     action_lock: threading.Lock = field(default_factory=threading.Lock)
     handback: HandBack | None = None  # brings the Claude window forward (controlling only)
+    # Takes control at the first action (whether it now controls); None: decided at start.
+    take_control: Callable[[], bool] | None = None
+    on_control: Callable[[], None] | None = None  # runs once control is taken
+    claim_lock: threading.Lock = field(default_factory=threading.Lock)
 
     # --- displays and coordinates --------------------------------------------
 
@@ -401,6 +407,19 @@ class Runtime:
 
     # --- tool call plumbing ---------------------------------------------------
 
+    def _take_control(self) -> bool:
+        """For a server that takes control at its first action: take it now, if no other
+        server holds it; whether this server controls the computer."""
+        with self.claim_lock:
+            if not self.observer:
+                return True
+            if self.take_control is None or not self.take_control():
+                return False
+            if self.on_control is not None:
+                self.on_control()
+            self.observer = False
+            return True
+
     def call(
         self, name: str, fn: Callable[..., Any], kwargs: dict, action: bool,
         scope: CallScope | None = None,
@@ -415,7 +434,7 @@ class Runtime:
                 if self.handback and self.control.state != "stopped":
                     self.handback.restore()
                 if action:
-                    if self.observer:
+                    if self.observer and not self._take_control():
                         raise ToolError(OBSERVER_MESSAGE)
                     if self.handback:
                         self.handback.mark_acted()
@@ -440,8 +459,12 @@ class Runtime:
 
 
 def build_server(
-    backend: Backend, settings: Settings, *, observer: bool = False
+    backend: Backend, settings: Settings, *, observer: bool = False,
+    take_control: Callable[[], bool] | None = None,
 ) -> tuple[MCPServer, Runtime]:
+    """observer: another server controls the computer, so actions fail. take_control: the
+    server controls nothing at start and calls it at its first action (and at each one after
+    a refusal) to take control; see ControlClaim."""
     held = HeldRegistry(settings.idle_release_s)
     control = Control(held)
     bind_control = getattr(backend, "bind_control", None)
@@ -454,12 +477,20 @@ def build_server(
         control=control,
         actions=Actions(backend, held, control),
         log=ActionLog(settings.log_dir),
-        observer=observer,
+        observer=observer or take_control is not None,
         awake=KeepAwake(backend.keep_awake, settings.awake_min * 60),
+        take_control=take_control,
     )
-    if not observer and valid_session(settings.session_id):
-        rt.handback = HandBack(backend, settings.session_id,
-                               settings.handback_dir or default_dir())
+
+    def start_handback() -> None:
+        if valid_session(settings.session_id):
+            rt.handback = HandBack(backend, settings.session_id,
+                                   settings.handback_dir or default_dir())
+
+    if rt.observer:
+        rt.on_control = start_handback  # a viewer brings nothing back
+    else:
+        start_handback()
     server = MCPServer("computer", instructions=instructions(backend.platform))
     act = rt.actions
 
@@ -522,8 +553,12 @@ def build_server(
                     lines.append(f"  opened the settings page for {name}")
         if not all(permissions.values()):
             lines += backend.setup_hints()
-        lines.append("mode: observer (another session controls this computer)"
-                     if rt.observer else "mode: controlling")
+        if not rt.observer:
+            lines.append("mode: controlling")
+        elif rt.take_control is not None:
+            lines.append(VIEWING_MODE)
+        else:
+            lines.append("mode: observer (another session controls this computer)")
         lines.append(f"state: {control.state}; stop hotkey: {settings.hotkey}")
         return "\n".join(lines)
 
@@ -1045,7 +1080,9 @@ def build_server(
     def release_all() -> str:
         """Release every held key, mouse button and gamepad."""
         if rt.observer:
-            raise ToolError(OBSERVER_MESSAGE)
+            if rt.take_control is None:
+                raise ToolError(OBSERVER_MESSAGE)
+            return "Released: nothing was held"  # it has not controlled the computer
         released = held.release_all()
         return "Released: " + (", ".join(released) if released else "nothing was held")
 

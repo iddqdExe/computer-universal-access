@@ -12,11 +12,14 @@ class MacLikeFake(FakeBackend):
 
 class StubLock:
     granted = True
+    taken = 0  # how many times it was acquired
 
     def __init__(self, path):
         pass
 
     def acquire(self) -> bool:
+        if self.granted:
+            StubLock.taken += 1
         return self.granted
 
     def release(self) -> None:
@@ -25,23 +28,33 @@ class StubLock:
 
 @pytest.fixture
 def started(monkeypatch, tmp_path):
-    """Runs main() with a mac-like fake backend; returns which loop it started."""
+    """Runs main() with a mac-like fake backend; returns which loop it started and, when
+    the stdio server acts once (act), whether that action took control or was refused."""
     monkeypatch.setenv("CUA_LOG_DIR", str(tmp_path))
     monkeypatch.setattr(entry, "_make_backend", MacLikeFake)
     monkeypatch.setattr(entry, "InstanceLock", StubLock)
+    monkeypatch.setattr(StubLock, "taken", 0)
     monkeypatch.setattr(entry, "watch_sigterm", lambda on_term: None)
     loops: list[str] = []
+    acting = [False]
     monkeypatch.setattr(entry, "_run_with_appkit", lambda *a: loops.append("appkit"))
     real_build = entry.build_server
 
     def build(*args, **kwargs):
         _, rt = real_build(*args, **kwargs)
-        return SimpleNamespace(run=lambda: loops.append("stdio")), rt
+
+        def serve():
+            loops.append("stdio")
+            if acting[0]:  # what an action tool does first
+                loops.append("refused" if rt.observer and not rt._take_control() else "took")
+
+        return SimpleNamespace(run=serve), rt
 
     monkeypatch.setattr(entry, "build_server", build)
 
-    def run(controls: bool) -> list[str]:
+    def run(controls: bool, act: bool = False) -> list[str]:
         monkeypatch.setattr(StubLock, "granted", controls)
+        acting[0] = act
         entry.main()
         return loops
 
@@ -163,13 +176,21 @@ def win_main(monkeypatch, started):
     return started
 
 
-def test_main_starts_win_ui_when_controlling(win_main):
-    assert win_main(controls=True) == ["stdio"]
+def test_a_windows_server_shows_its_tray_icon_and_hotkey_once_its_first_action_takes_control(
+        win_main):
+    assert win_main(controls=True, act=True) == ["stdio", "took"]
+    assert StubLock.taken == 1
     assert WinUIStub.events == ["init", ("start", True), "stop"]
 
 
-def test_a_view_only_server_on_windows_has_no_tray_icon_or_hotkey(win_main):
-    assert win_main(controls=False) == ["stdio"]
+def test_a_windows_server_that_never_acts_takes_no_control_and_shows_nothing(win_main):
+    """Every session starts the server; one that never acts keeps no other from acting."""
+    assert win_main(controls=True) == ["stdio"]
+    assert StubLock.taken == 0 and WinUIStub.events == []
+
+
+def test_a_windows_server_refused_control_has_no_tray_icon_or_hotkey(win_main):
+    assert win_main(controls=False, act=True) == ["stdio", "refused"]
     assert WinUIStub.events == []
 
 
@@ -186,5 +207,5 @@ def test_windows_releases_held_input_before_the_tray_icon_stops(monkeypatch, win
     held_at_stop = []
     monkeypatch.setattr(WinUIStub, "stop", lambda self: held_at_stop.append(
         self.control.held.held()))
-    win_main(controls=True)
+    win_main(controls=True, act=True)
     assert held_at_stop == [[]]

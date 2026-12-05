@@ -1,5 +1,5 @@
-"""Run state (idle / active / stopped), user stop, call cancellation, and the
-single-instance lock."""
+"""Run state (idle / active / stopped), user stop, call cancellation, the single-instance lock,
+and control taken at the first action."""
 
 from __future__ import annotations
 
@@ -188,3 +188,34 @@ class InstanceLock:
             msvcrt.locking(self._fd, msvcrt.LK_UNLCK, 1)
         os.close(self._fd)
         self._fd = None
+
+
+class ControlClaim:
+    """Control of the computer taken at the first action instead of when the server starts.
+
+    Every Claude Code session that has the server starts one, used or not, and only one may
+    control the computer; a session that only looks, or never calls a tool, must not keep the
+    session that acts from doing so. take() tries the lock each time until it gets it, so a
+    waiting server takes over once the controlling one exits. on_taken (the tray icon, the
+    stop hotkey) runs once, before any caller goes on: an action never starts without them.
+    """
+
+    def __init__(self, lock: InstanceLock, on_taken: Callable[[], None]) -> None:
+        self._lock = lock
+        self._on_taken = on_taken
+        self._mutex = threading.Lock()
+        self.taken = False
+
+    def take(self) -> bool:
+        """Whether this server controls the computer now; takes control if it is free."""
+        with self._mutex:
+            if self.taken:
+                return True
+            if not self._lock.acquire():
+                return False
+            self.taken = True
+            try:
+                self._on_taken()
+            except Exception as exc:  # the computer is still controlled; say what is missing
+                print(f"cua: after taking control: {exc!r}", file=sys.stderr, flush=True)
+            return True

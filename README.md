@@ -192,12 +192,18 @@ that is turned on.
 claude mcp add --scope user computer -- "C:\Tools\computer-universal-access\.venv\Scripts\cua-mcp.exe"
 ```
 
-Start a new session and ask Claude to run `check_setup`. Every line should read `granted`.
+Start a new session and ask Claude to run `check_setup`. Every line should read `granted`;
+`mode` reads `viewing` until the session's first action takes control (see below).
 
 How it differs from the Mac:
 
 - **The stop hotkey is Ctrl+Alt+Esc.** The tray icon has the same menu as the Mac's menu bar
   icon; Windows may hide it behind the ^ arrow of the tray.
+- **Control goes to the first session that acts,** not to the first whose server starts: every
+  session starts the server, and one that never uses it keeps no other from acting. The tray
+  icon and the hotkey appear with control. While another session controls the computer,
+  actions fail as on the Mac; once that session closes, the next action of a waiting session
+  takes control, with no reconnecting.
 - **Some windows cannot get input.** Windows does not let an ordinary app send input to apps
   that run as administrator, to the lock screen or to UAC prompts. Such actions fail with
   "Not done", and a UAC prompt is reported like a locked screen.
@@ -254,8 +260,8 @@ you added.
 ## Known limitations
 
 - **Windows** is in testing (see [Windows (in testing)](#windows-in-testing)).
-- **One controlling session at a time** (see [Using it](#using-it)). A waiting session does not
-  take over by itself yet.
+- **One controlling session at a time** (see [Using it](#using-it)). On the Mac a waiting
+  session does not take over by itself yet; on Windows it does at its next action.
 - **Garbled typing in fields with autocomplete.** Typing into some fields (for example the
   Chrome address bar) can garble the text. Workaround: `clipboard_set`, then `key` `cmd+v`.
 - **Dragging into Finder:** a plain `drag` often does not start a drag there. A `run_sequence`

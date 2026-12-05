@@ -108,6 +108,49 @@ async def test_observer_mode_blocks_actions(fake, tmp_path):
     assert r.is_error and "Another Claude Code session" in text(r)
 
 
+VIEWING_MODE = ("mode: viewing (takes control at its first action, unless another session "
+                "controls this computer)")
+
+
+async def test_a_server_takes_control_at_its_first_action_not_at_start(fake, tmp_path):
+    asked = []
+    server, rt = build_server(fake, Settings("ctrl+alt+esc", 30.0, 0, tmp_path),
+                              take_control=lambda: asked.append("take") or True)
+    async with Client(server) as c:
+        assert VIEWING_MODE in text(await c.call_tool("check_setup", {}))
+        assert not (await c.call_tool("screenshot", {})).is_error
+        assert not (await c.call_tool("list_windows", {})).is_error
+        assert asked == []  # viewing takes nothing
+        assert not (await c.call_tool("key", {"combo": "a", "screenshot": False})).is_error
+        assert not (await c.call_tool("key", {"combo": "b", "screenshot": False})).is_error
+        setup = text(await c.call_tool("check_setup", {}))
+    assert asked == ["take"]  # taken once, then kept
+    assert "mode: controlling" in setup and not rt.observer
+    assert [call[1] for call in fake.calls if call[:1] == ("key",)] == ["a", "a", "b", "b"]
+
+
+async def test_an_action_while_another_session_controls_is_refused_until_it_lets_go(
+        fake, tmp_path):
+    free = [False]
+    server, _ = build_server(fake, Settings("ctrl+alt+esc", 30.0, 0, tmp_path),
+                             take_control=lambda: free[0])
+    async with Client(server) as c:
+        refused = await c.call_tool("key", {"combo": "a", "screenshot": False})
+        assert not [call for call in fake.calls if call[:1] == ("key",)]  # nothing was sent
+        free[0] = True  # the controlling session exited
+        later = await c.call_tool("key", {"combo": "a", "screenshot": False})
+    assert refused.is_error and "Another Claude Code session" in text(refused)
+    assert not later.is_error
+
+
+async def test_release_all_before_taking_control_has_nothing_to_release(fake, tmp_path):
+    server, _ = build_server(fake, Settings("ctrl+alt+esc", 30.0, 0, tmp_path),
+                             take_control=lambda: False)
+    async with Client(server) as c:
+        r = await c.call_tool("release_all", {})
+    assert not r.is_error and text(r) == "Released: nothing was held"
+
+
 async def test_stopped_message_and_resume(server, runtime):
     runtime.control.stop("hotkey")
     async with Client(server) as c:

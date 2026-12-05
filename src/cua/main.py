@@ -1,9 +1,11 @@
 """Entry point: pick the backend, take the instance lock, serve MCP over stdio.
 
-On macOS with the real backend the main thread runs the AppKit loop (status item,
-overlay, hotkey) and MCP runs in a background thread; on Windows the tray icon, overlay
-and hotkey have a thread of their own and MCP runs in the main thread. When stdin closes
-the server releases all held input and exits.
+On macOS with the real backend the server takes the lock at start (or views only), the main
+thread runs the AppKit loop (status item, overlay, hotkey) and MCP runs in a background thread.
+On Windows MCP runs in the main thread and the server takes the lock at its first action
+(ControlClaim), so a session that never acts keeps no other from acting; the tray icon, overlay
+and hotkey then start on a thread of their own. When stdin closes the server releases all held
+input and exits.
 """
 
 from __future__ import annotations
@@ -22,7 +24,7 @@ import anyio
 from .cli import log as _log
 from .cli import make_backend as _make_backend
 from .config import Settings, load_settings
-from .core.control import InstanceLock
+from .core.control import ControlClaim, InstanceLock
 from .core.held import Watchdog
 from .server import Runtime, build_server
 
@@ -93,17 +95,15 @@ def _run_with_appkit(server: Any, rt: Runtime, settings: Settings) -> None:
     AppHelper.runEventLoop(installInterrupt=True)
 
 
-def _run_with_win_ui(server: Any, rt: Runtime, settings: Settings) -> None:
+def _start_win_ui(rt: Runtime, settings: Settings) -> Any:
+    """The tray icon, the stop hotkey and the frame, on a thread of their own; returns the UI
+    to stop."""
     from .win.ui import WinUI
 
     ui = WinUI(rt.control, settings, rt.backend)
     rt.control.on_change = ui.on_state
     ui.start()
-    try:
-        server.run()
-    finally:
-        rt.held.release_all()  # at once: stopping the UI thread may take a moment
-        ui.stop()
+    return ui
 
 
 def main() -> None:
@@ -118,10 +118,22 @@ def main() -> None:
             if released:
                 _log(f"released {', '.join(released)} left held by a previous server")
     lock = InstanceLock(Path(tempfile.gettempdir()) / LOCK_NAME)
-    observer = not lock.acquire()
-    if observer:
-        _log("another session controls this computer; running in view-only mode")
-    server, rt = build_server(backend, settings, observer=observer)
+    uis: list[Any] = []  # the Windows UI, once control is taken
+    if backend.platform == "win32":
+        # Control is taken at the first action: every session starts the server, and one that
+        # never acts must not keep another from acting. The tray icon and the hotkey come
+        # with control.
+        def show_control() -> None:
+            uis.append(_start_win_ui(rt, settings))
+
+        claim = ControlClaim(lock, show_control)
+        server, rt = build_server(backend, settings, take_control=claim.take)
+        observer = True  # until the first action takes control
+    else:
+        observer = not lock.acquire()
+        if observer:
+            _log("another session controls this computer; running in view-only mode")
+        server, rt = build_server(backend, settings, observer=observer)
     watchdog = Watchdog(rt.held.tick, rt.awake.tick)
     watchdog.start()
 
@@ -135,12 +147,12 @@ def main() -> None:
     try:
         if backend.platform == "darwin" and not observer:  # a viewer needs no icon or hotkey
             _run_with_appkit(server, rt, settings)
-        elif backend.platform == "win32" and not observer:
-            _run_with_win_ui(server, rt, settings)
         else:
             server.run()
     finally:
-        rt.held.release_all()
+        rt.held.release_all()  # at once: stopping the UI thread may take a moment
+        for ui in uis:
+            ui.stop()
         rt.awake.release()
         watchdog.stop()
         lock.release()
