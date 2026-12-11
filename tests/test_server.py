@@ -105,7 +105,7 @@ async def test_observer_mode_blocks_actions(fake, tmp_path):
     async with Client(server) as c:
         assert not (await c.call_tool("screenshot", {})).is_error
         r = await c.call_tool("key", {"combo": "a"})
-    assert r.is_error and "Another Claude Code session" in text(r)
+    assert r.is_error and "Another agent session" in text(r)
 
 
 VIEWING_MODE = ("mode: viewing (takes control at its first action, unless another session "
@@ -139,7 +139,7 @@ async def test_an_action_while_another_session_controls_is_refused_until_it_lets
         assert not [call for call in fake.calls if call[:1] == ("key",)]  # nothing was sent
         free[0] = True  # the controlling session exited
         later = await c.call_tool("key", {"combo": "a", "screenshot": False})
-    assert refused.is_error and "Another Claude Code session" in text(refused)
+    assert refused.is_error and "Another agent session" in text(refused)
     assert not later.is_error
 
 
@@ -913,7 +913,7 @@ async def test_a_view_only_server_still_refuses_release_all(fake, tmp_path):
     server, _ = build_server(fake, Settings("ctrl+alt+esc", 30.0, 0, tmp_path), observer=True)
     async with Client(server) as c:
         r = await c.call_tool("release_all", {})
-    assert r.is_error and "Another Claude Code session" in text(r)
+    assert r.is_error and "Another agent session" in text(r)
 
 
 # --- final review fixes ---------------------------------------------------------------

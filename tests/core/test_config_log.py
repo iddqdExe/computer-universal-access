@@ -55,6 +55,9 @@ def test_log_masks_window_titles_in_window_screenshot_captions(tmp_path):
     assert "<window screenshot: image 617x463>" in body
 
 
-def test_session_id_comes_from_claude_code():
+def test_session_id_prefers_cua_session_id_and_falls_back_to_claude_code():
+    assert load_settings({"CUA_SESSION_ID": "antigravity",
+                          "CLAUDE_CODE_SESSION_ID": "abc-1"}).session_id == "antigravity"
     assert load_settings({"CLAUDE_CODE_SESSION_ID": "abc-1"}).session_id == "abc-1"
+    assert load_settings({"CUA_SESSION_ID": ""}).session_id is None
     assert load_settings({}).session_id is None

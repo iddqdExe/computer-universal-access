@@ -16,7 +16,7 @@ class Settings:
     settle_ms: int
     log_dir: Path
     awake_min: float = 10.0  # keep awake this long after a call; 0: off
-    session_id: str | None = None  # the Claude Code session that started this server
+    session_id: str | None = None  # the agent session that started this server
     handback_dir: Path | None = None  # hand-back markers; None: the default temp folder
 
 
@@ -36,5 +36,5 @@ def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
         settle_ms=int(env.get("CUA_SETTLE_MS", "250")),
         log_dir=Path(log_dir) if log_dir else _default_log_dir(env),
         awake_min=float(env.get("CUA_AWAKE_MIN", "10")),
-        session_id=env.get("CLAUDE_CODE_SESSION_ID") or None,
+        session_id=env.get("CUA_SESSION_ID") or env.get("CLAUDE_CODE_SESSION_ID") or None,
     )

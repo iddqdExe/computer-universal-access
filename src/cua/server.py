@@ -70,7 +70,7 @@ POINTER_STEPS = frozenset({"click", "mouse_down", "scroll"})  # checked under th
 KEY_STEPS = frozenset({"key", "key_down", "type", "move_relative"})  # checked in front
 
 OBSERVER_MESSAGE = (
-    "Another Claude Code session controls this computer; only viewing tools work here."
+    "Another agent session controls this computer; only viewing tools work here."
 )
 VIEWING_MODE = ("mode: viewing (takes control at its first action, unless another session "
                 "controls this computer)")

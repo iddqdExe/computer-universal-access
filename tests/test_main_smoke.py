@@ -99,7 +99,7 @@ def test_second_instance_is_observer(tmp_path):
         send(second, {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
                       "params": {"name": "key", "arguments": {"combo": "a"}}})
         res = json.loads(read_responses(q, count=1, timeout=15)[0])["result"]
-        assert res["isError"] and "Another Claude Code session" in res["content"][0]["text"]
+        assert res["isError"] and "Another agent session" in res["content"][0]["text"]
     finally:
         for p in procs:
             p.stdin.close()
