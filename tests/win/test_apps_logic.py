@@ -768,6 +768,42 @@ def test_host_app_pid_is_the_outermost_ancestor_with_a_window_below_the_shell(de
     assert apps.host_app_pid() is None  # 300's parent ended, its pid is a newer process's
 
 
+def test_sibling_window_pid_finds_gui_process_sharing_ancestor_exe():
+    # chain: cua-mcp (400) <- language_server (300) <- antigravity daemon (200) <- explorer (100)
+    # window belongs to sibling antigravity GUI process (250), while explorer (100) and
+    # powershell (500) also have visible windows.
+    chain = [400, 300, 200, 100]
+    exes = {400: "python", 300: "language_server", 200: "antigravity", 100: "explorer"}
+    listed = [
+        window(500, exe="powershell"),
+        window(100, exe="explorer"),
+        window(250, exe="antigravity"),
+    ]
+    assert apps.sibling_window_pid(chain, listed, exes.get, shell=100) == 250
+
+
+def test_sibling_window_pid_ignores_generic_shells_and_runners():
+    chain = [400, 300, 200, 100]
+    exes = {400: "python", 300: "language_server", 200: "powershell", 100: "explorer"}
+    listed = [
+        window(500, exe="powershell"),
+        window(600, exe="python"),
+        window(100, exe="explorer"),
+    ]
+    assert apps.sibling_window_pid(chain, listed, exes.get, shell=100) is None
+
+
+def test_host_app_pid_falls_back_to_sibling_electron_window(desktop, monkeypatch):
+    desktop.running = {OWN: 300, 300: 200, 200: 100}
+    desktop.windows = [window(100, exe="explorer"), window(250, exe="antigravity")]
+    monkeypatch.setattr(procs, "started_at", lambda pid: 0)
+    monkeypatch.setattr(windows, "shell_pid", lambda: 100)
+    names = {OWN: ("Python", "python"), 300: ("LS", "language_server"),
+             200: ("Antigravity", "antigravity"), 100: ("Explorer", "explorer")}
+    monkeypatch.setattr(procs, "process_names", lambda pid: names.get(pid, ("", "")))
+    assert apps.host_app_pid() == 250
+
+
 # --- processes over a fake kernel32 ----------------------------------------------------------
 
 

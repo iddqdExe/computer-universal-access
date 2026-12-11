@@ -354,6 +354,12 @@ def activate_app(pid: int) -> None:
         raise BackendError(f"No running app with pid {pid}.")
 
 
+NON_HOST_EXES = frozenset({
+    "", "bash", "cmd", "conhost", "cua-mcp", "explorer", "git",
+    "language_server", "powershell", "pwsh", "python", "python3", "pythonw", "sh", "uv",
+})
+
+
 def outermost_with_window(chain: list[int], has_window: Callable[[int], bool],
                           shell: int | None = None) -> int | None:
     """The outermost process of a parent chain (nearest first) that has a window, below the
@@ -368,9 +374,37 @@ def outermost_with_window(chain: list[int], has_window: Callable[[int], bool],
     return host
 
 
+def sibling_window_pid(
+    chain: list[int],
+    listed: list[WindowInfo],
+    exe_of: Callable[[int], str | None],
+    shell: int | None = None,
+) -> int | None:
+    """When an app's background process spawns the server while a sibling process of the same
+    executable owns the visible window (multi-process Electron / IDE setups), pick the frontmost
+    window of the outermost such ancestor executable below the shell."""
+    host = None
+    for pid in chain:
+        if pid == shell:
+            break
+        exe = (exe_of(pid) or "").lower()
+        if exe in NON_HOST_EXES:
+            continue
+        match = next((w.pid for w in listed if w.exe.lower() == exe), None)
+        if match is not None:
+            host = match
+    return host
+
+
 def host_app_pid() -> int | None:
-    """The app Claude Code runs in (Claude, Windows Terminal, VS Code...): the outermost
-    ancestor of this process with an ordinary window, below the shell; None if none has one."""
+    """The host app (Antigravity, Claude, Windows Terminal, VS Code...): the outermost
+    ancestor of this process with an ordinary window below the shell, or a sibling GUI window
+    of that ancestor executable; None if none has one."""
     chain = procs.parent_chain(os.getpid(), procs.parent_pids(), procs.started_at)
-    with_window = {w.pid for w in windows.list_windows()}
-    return outermost_with_window(chain, with_window.__contains__, windows.shell_pid())
+    listed = windows.list_windows()
+    with_window = {w.pid for w in listed}
+    shell = windows.shell_pid()
+    direct = outermost_with_window(chain, with_window.__contains__, shell)
+    if direct is not None:
+        return direct
+    return sibling_window_pid(chain, listed, lambda pid: procs.process_names(pid)[1], shell)
