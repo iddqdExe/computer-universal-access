@@ -171,7 +171,8 @@ def turn_started(event: Any, directory: Path, *, session_id: str | None = None) 
     if sid is None:
         return False
     if is_agy:
-        if name != "PreInvocation" or event.get("invocationNum") != 0:
+        inv = event.get("invocationNum")
+        if name != "PreInvocation" or isinstance(inv, bool) or inv not in (0, None):
             return False
     elif name != NEW_PROMPT:
         return False

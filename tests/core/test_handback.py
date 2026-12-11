@@ -195,6 +195,17 @@ def test_antigravity_pre_invocation_zero_clears_marker_but_followups_keep_it(tmp
     assert not (tmp_path / "antigravity.json").exists()
 
 
+def test_antigravity_pre_invocation_omitted_zero_clears_marker_and_bool_false_is_ignored(tmp_path):
+    write(tmp_path, "antigravity", host_pid=1000, restore_pid=77)
+    bad_bool = {"hookEventName": "PreInvocation", "invocationNum": False}
+    assert not turn_started(bad_bool, tmp_path, session_id="antigravity")
+    assert (tmp_path / "antigravity.json").exists()
+
+    proto3_omitted = {"hookEventName": "PreInvocation"}
+    assert turn_started(proto3_omitted, tmp_path, session_id="antigravity")
+    assert not (tmp_path / "antigravity.json").exists()
+
+
 @pytest.mark.parametrize("event", [
     {"hookEventName": "PreToolUse", "toolCall": {"name": "ask_question"}},
     {"hookEventName": "Stop", "terminationReason": "NO_TOOL_CALL", "continuationActive": False},
