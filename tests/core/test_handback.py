@@ -5,7 +5,15 @@ import time
 import pytest
 
 from cua.core.backend import BackendError
-from cua.core.handback import HandBack, applies, run_hook, turn_started
+from cua.core.handback import (
+    HandBack,
+    antigravity_response,
+    antigravity_session,
+    applies,
+    is_antigravity_event,
+    run_hook,
+    turn_started,
+)
 from cua.fake import FakeBackend
 
 
@@ -158,3 +166,51 @@ def test_a_hook_applies_only_to_a_session_with_a_marker(tmp_path):
     assert applies({"session_id": "s1", "hook_event_name": "Stop"}, tmp_path)
     for event in ({"session_id": "s2"}, {"session_id": "../s1"}, {}, [1], None):
         assert not applies(event, tmp_path)
+
+
+def test_antigravity_detection_and_response_shapes():
+    assert is_antigravity_event({"hookEventName": "PreInvocation", "invocationNum": 0})
+    assert not is_antigravity_event({"hook_event_name": "Stop", "session_id": "s1"})
+    assert not is_antigravity_event("bad")
+    assert antigravity_response({"hookEventName": "PreInvocation"}) == {}
+    assert antigravity_response({"hookEventName": "PreToolUse"}) == {"decision": "allow"}
+    assert antigravity_response({"hookEventName": "Stop"}) == {"decision": "stop"}
+    assert antigravity_response(None) == {}
+
+
+def test_antigravity_session_validates_env():
+    assert antigravity_session({}) == "antigravity"
+    assert antigravity_session({"CUA_SESSION_ID": "custom_1"}) == "custom_1"
+    assert antigravity_session({"CUA_SESSION_ID": "../escape"}) is None
+
+
+def test_antigravity_pre_invocation_zero_clears_marker_but_followups_keep_it(tmp_path):
+    write(tmp_path, "antigravity", host_pid=1000, restore_pid=77)
+    followup = {"hookEventName": "PreInvocation", "invocationNum": 1}
+    assert not turn_started(followup, tmp_path, session_id="antigravity")
+    assert read(tmp_path, "antigravity")["restore_pid"] == 77
+
+    first = {"hookEventName": "PreInvocation", "invocationNum": 0}
+    assert turn_started(first, tmp_path, session_id="antigravity")
+    assert not (tmp_path / "antigravity.json").exists()
+
+
+@pytest.mark.parametrize("event", [
+    {"hookEventName": "PreToolUse", "toolCall": {"name": "ask_question"}},
+    {"hookEventName": "Stop", "terminationReason": "NO_TOOL_CALL", "continuationActive": False},
+])
+def test_antigravity_pre_tool_use_and_stop_bring_host_forward(fake, tmp_path, event):
+    write(tmp_path, "antigravity", host_pid=1000)
+    fake.front = 77
+    assert applies(event, tmp_path, session_id="antigravity")
+    run_hook(event, fake, tmp_path, session_id="antigravity")
+    assert fake.front == 1000 and read(tmp_path, "antigravity")["restore_pid"] == 77
+
+
+def test_antigravity_stop_with_continuation_active_does_not_steal_focus(fake, tmp_path):
+    write(tmp_path, "antigravity", host_pid=1000)
+    fake.front = 77
+    cont = {"hookEventName": "Stop", "continuationActive": True}
+    assert not applies(cont, tmp_path, session_id="antigravity")
+    run_hook(cont, fake, tmp_path, session_id="antigravity")
+    assert fake.front == 77 and read(tmp_path, "antigravity")["restore_pid"] is None

@@ -1,10 +1,10 @@
-"""Brings the app Claude Code runs in to the front when the agent needs the user.
+"""Brings the host IDE / terminal app to the front when the agent needs the user.
 
-Claude Code hooks (Stop, PermissionRequest, PreToolUse, UserPromptSubmit) run
-`cua-mcp hand-back`. It acts only for a session whose controlling server has acted on this
-computer since the user's last prompt: that server leaves a marker file named after the
-session, and the user's next prompt removes it. After the host came forward, the server's
-next tool call (an agent still at work) brings back the app that was in front before.
+Claude Code and Antigravity lifecycle hooks run `cua-mcp hand-back`. It acts only for a session
+whose controlling server has acted on this computer since the user's last prompt: that server
+leaves a marker file named after the session, and the user's next prompt removes it. After the
+host came forward, the server's next tool call (an agent still at work) brings back the app that
+was in front before.
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ import re
 import sys
 import tempfile
 import time
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -28,6 +29,25 @@ _SESSION = re.compile(r"[A-Za-z0-9_-]{1,128}")
 # The turn ended or the user is about to be asked: the host comes forward.
 HAND_BACK = frozenset({"Stop", "PermissionRequest", "PreToolUse"})
 NEW_PROMPT = "UserPromptSubmit"  # a new turn: what the last one did no longer counts
+DEFAULT_ANTIGRAVITY_SESSION = "antigravity"
+
+
+def is_antigravity_event(event: Any) -> bool:
+    return isinstance(event, dict) and isinstance(event.get("hookEventName"), str)
+
+
+def antigravity_response(event: Any) -> dict[str, str]:
+    name = event.get("hookEventName") if isinstance(event, dict) else None
+    if name == "PreToolUse":
+        return {"decision": "allow"}
+    if name == "Stop":
+        return {"decision": "stop"}
+    return {}
+
+
+def antigravity_session(env: Mapping[str, str] = os.environ) -> str | None:
+    sid = env.get("CUA_SESSION_ID") or DEFAULT_ANTIGRAVITY_SESSION
+    return sid if valid_session(sid) else None
 
 
 def default_dir() -> Path:
@@ -79,7 +99,7 @@ class HandBack:
             try:
                 self._host = self._backend.host_app_pid()
             except Exception as exc:
-                print(f"cua: could not find the app Claude Code runs in: {exc!r}",
+                print(f"cua: could not find the host app window: {exc!r}",
                       file=sys.stderr)
             self._host_known = True
         return self._host
@@ -116,28 +136,59 @@ class HandBack:
                 print(f"cua: could not update the session marker: {exc!r}", file=sys.stderr)
 
 
-def applies(event: Any, directory: Path) -> bool:
-    """Whether a hook event concerns a session with a marker (cheap: no backend needed)."""
-    return (isinstance(event, dict) and valid_session(event.get("session_id"))
-            and (directory / f"{event['session_id']}.json").exists())
+def _event_target(event: Any, session_id: str | None) -> tuple[str | None, str | None, bool]:
+    """(session_id, event_name, is_antigravity) for a hook payload."""
+    if not isinstance(event, dict):
+        return None, None, False
+    if is_antigravity_event(event):
+        sid = session_id if valid_session(session_id) else None
+        return sid, event.get("hookEventName"), True
+    sid = event.get("session_id")
+    return (sid if valid_session(sid) else None), event.get("hook_event_name"), False
 
 
-def turn_started(event: Any, directory: Path) -> bool:
-    """For the user's new prompt: remove the session's marker (no backend needed)."""
-    if not (isinstance(event, dict) and event.get("hook_event_name") == NEW_PROMPT
-            and valid_session(event.get("session_id"))):
+def _should_hand_back(event: dict[str, Any], event_name: str | None, is_agy: bool) -> bool:
+    if event_name not in HAND_BACK:
         return False
-    (directory / f"{event['session_id']}.json").unlink(missing_ok=True)
+    if is_agy and event_name == "Stop" and bool(event.get("continuationActive")):
+        return False
     return True
 
 
-def run_hook(event: Any, backend: Backend, directory: Path) -> None:
-    """The hook's side: one Claude Code hook event for the session it names."""
-    if not isinstance(event, dict) or not valid_session(event.get("session_id")):
+def applies(event: Any, directory: Path, *, session_id: str | None = None) -> bool:
+    """Whether a hook event concerns a session with a marker (cheap: no backend needed)."""
+    sid, name, is_agy = _event_target(event, session_id)
+    if sid is None:
+        return False
+    if is_agy and not _should_hand_back(event, name, True):
+        return False
+    return (directory / f"{sid}.json").exists()
+
+
+def turn_started(event: Any, directory: Path, *, session_id: str | None = None) -> bool:
+    """For the user's new prompt: remove the session's marker (no backend needed)."""
+    sid, name, is_agy = _event_target(event, session_id)
+    if sid is None:
+        return False
+    if is_agy:
+        if name != "PreInvocation" or event.get("invocationNum") != 0:
+            return False
+    elif name != NEW_PROMPT:
+        return False
+    (directory / f"{sid}.json").unlink(missing_ok=True)
+    return True
+
+
+def run_hook(
+    event: Any, backend: Backend, directory: Path, *, session_id: str | None = None
+) -> None:
+    """The hook's side: one Claude Code or Antigravity hook event for the session."""
+    sid, name, is_agy = _event_target(event, session_id)
+    if sid is None or not _should_hand_back(event, name, is_agy):
         return
-    path = directory / f"{event['session_id']}.json"
+    path = directory / f"{sid}.json"
     marker = _read(path)
-    if marker is None or event.get("hook_event_name") not in HAND_BACK:
+    if marker is None:
         return
     front = backend.front_app_pid()
     if front is not None and front != marker.host_pid:

@@ -40,19 +40,36 @@ def make_backend() -> Any:
     sys.exit(1)
 
 
-def hand_back_main(stdin: TextIO | None = None) -> None:
-    """A Claude Code hook: never writes to stdout (it would be read as a decision), never fails."""
-    from .core.handback import applies, default_dir, run_hook, turn_started
+def hand_back_main(stdin: TextIO | None = None, *, antigravity: bool = False) -> None:
+    """Runs a Claude Code or Antigravity lifecycle hook; never fails."""
+    from .core.handback import (
+        antigravity_response,
+        antigravity_session,
+        applies,
+        default_dir,
+        is_antigravity_event,
+        run_hook,
+        turn_started,
+    )
 
+    event: Any = None
+    is_agy = antigravity
     try:
-        event = json.loads((stdin or sys.stdin).read() or "null")
+        raw = (stdin or sys.stdin).read() or "null"
+        event = json.loads(raw)
+        if is_antigravity_event(event):
+            is_agy = True
+        sid = antigravity_session() if is_agy else None
         directory = default_dir()
-        if turn_started(event, directory):
-            return
-        if applies(event, directory):
-            run_hook(event, make_backend(), directory)
+        if not turn_started(event, directory, session_id=sid) and applies(
+            event, directory, session_id=sid
+        ):
+            run_hook(event, make_backend(), directory, session_id=sid)
     except BaseException as exc:  # SystemExit from make_backend included
         log(f"hand-back: {exc!r}")
+    finally:
+        if is_agy:
+            print(json.dumps(antigravity_response(event)), flush=True)
 
 
 def selftest_main(argv: list[str]) -> int:
@@ -80,7 +97,7 @@ def selftest_main(argv: list[str]) -> int:
 
 def main() -> None:
     if sys.argv[1:2] == ["hand-back"]:
-        hand_back_main()
+        hand_back_main(antigravity="--antigravity" in sys.argv[2:])
         return
     if sys.argv[1:2] == ["selftest"]:
         sys.exit(selftest_main(sys.argv[2:]))
