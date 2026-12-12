@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+import threading
 import time
 import wave
 from array import array
@@ -18,8 +19,12 @@ MIN_DURATION_S = 0.5
 MAX_DURATION_S = 60.0
 MAX_FILE_AGE_S = 3600.0
 CHUNK_S = 0.1
+POLL_S = 0.05
+DEADLINE_GRACE_S = 0.35
 SILENCE_PEAK = 0.002
 _PA_INT16 = 8  # pyaudio.paInt16
+_PA_CONTINUE = 0
+_PA_COMPLETE = 1
 
 
 def default_audio_dir() -> Path:
@@ -118,7 +123,34 @@ def record_audio(
         channels = max(1, min(2, int(dev.get("maxInputChannels") or 2)))
         chunk_frames = max(256, int(round(rate * CHUNK_S)))
         total_frames = max(chunk_frames, int(round(rate * duration_s)))
+        frame_bytes = 2 * channels
         dev_name = str(dev.get("name", "Unknown device"))
+
+        lock = threading.Lock()
+        done = threading.Event()
+        captured = 0
+
+        def on_frame(
+            in_data: bytes | None,
+            frame_count: int,
+            _time_info: Any,
+            _status: int,
+        ) -> tuple[None, int]:
+            nonlocal captured
+            if not in_data or done.is_set():
+                return None, _PA_COMPLETE
+            with lock:
+                need = total_frames - captured
+                if need <= 0:
+                    done.set()
+                    return None, _PA_COMPLETE
+                take_bytes = min(len(in_data), need * frame_bytes)
+                frames.append(in_data[:take_bytes])
+                captured += take_bytes // frame_bytes
+                if captured >= total_frames:
+                    done.set()
+                    return None, _PA_COMPLETE
+            return None, _PA_CONTINUE
 
         stream = pa.open(
             format=_PA_INT16,
@@ -127,23 +159,31 @@ def record_audio(
             input=True,
             input_device_index=int(dev["index"]),
             frames_per_buffer=chunk_frames,
+            stream_callback=on_frame,
         )
         try:
-            captured = 0
-            while captured < total_frames:
+            stream.start_stream()
+            deadline = time.monotonic() + duration_s + DEADLINE_GRACE_S
+            while not done.is_set():
                 if check is not None:
                     check()
-                want = min(chunk_frames, total_frames - captured)
-                data = stream.read(want, exception_on_overflow=False)
-                frames.append(data)
-                captured += want
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                done.wait(min(POLL_S, remaining))
         finally:
+            done.set()
             try:
                 stream.stop_stream()
             finally:
                 stream.close()
 
     pcm = b"".join(frames)
+    if not pcm:
+        raise BackendError(
+            f'No audio frames received from "{dev_name}" within {duration_s:.1f}s '
+            "(device may be idle or in exclusive/ASIO mode)."
+        )
     peak = peak_level(pcm)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     out_path = target_dir / f"cua-{source}-{stamp}.wav"

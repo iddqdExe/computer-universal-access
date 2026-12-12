@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import struct
+import threading
 import time
 import wave
 from pathlib import Path
@@ -16,18 +17,34 @@ from cua.win import audio
 
 
 class FakeStream:
-    def __init__(self, chunks: list[bytes]) -> None:
+    def __init__(self, chunks: list[bytes], callback=None) -> None:
         self._chunks = list(chunks)
+        self._callback = callback
+        self.started = False
         self.closed = False
         self.stopped = False
+        self._thread: threading.Thread | None = None
 
-    def read(self, frames: int, exception_on_overflow: bool = False) -> bytes:
-        if self._chunks:
-            return self._chunks.pop(0)
-        return b"\x00\x00" * frames
+    def start_stream(self) -> None:
+        self.started = True
+        if self._callback is not None and self._chunks:
+            def pump() -> None:
+                for chunk in self._chunks:
+                    if self.stopped or self.closed:
+                        return
+                    frames = len(chunk) // 4 or 1
+                    _, flag = self._callback(chunk, frames, {}, 0)
+                    if flag != 0:
+                        return
+                    time.sleep(0.005)
+
+            self._thread = threading.Thread(target=pump, daemon=True)
+            self._thread.start()
 
     def stop_stream(self) -> None:
         self.stopped = True
+        if self._thread is not None:
+            self._thread.join(timeout=1.0)
 
     def close(self) -> None:
         self.closed = True
@@ -69,7 +86,7 @@ class FakePyAudio:
 
     def open(self, **kwargs) -> FakeStream:
         self.opened.append(kwargs)
-        self.stream = FakeStream(self._chunks)
+        self.stream = FakeStream(self._chunks, callback=kwargs.get("stream_callback"))
         return self.stream
 
 
@@ -118,6 +135,7 @@ def test_record_audio_captures_system_loopback_wav(tmp_path: Path):
     assert clip.sample_rate == 16000 and clip.channels == 2
     assert not clip.silent and abs(clip.peak - 0.5) < 0.01
     assert pa.opened[0]["input_device_index"] == 3
+    assert pa.opened[0]["stream_callback"] is not None
     assert pa.stream is not None and pa.stream.closed and pa.terminated
     with wave.open(str(clip.path), "rb") as wf:
         assert (wf.getnchannels(), wf.getsampwidth(), wf.getframerate()) == (2, 2, 16000)
@@ -142,15 +160,15 @@ def test_record_audio_selects_mic_by_substring_and_errors_on_unknown(tmp_path: P
                            out_dir=tmp_path, pa_factory=lambda: pa2)
 
 
-def test_record_audio_cancels_cleanly_when_check_raises(tmp_path: Path):
+def test_record_audio_cancels_cleanly_even_when_device_produces_no_frames(tmp_path: Path):
     loopback = {
         "index": 0,
-        "name": "Speakers [Loopback]",
+        "name": "Main 1/2 (Minifuse 2) [Loopback]",
         "maxInputChannels": 2,
         "defaultSampleRate": 16000.0,
         "isLoopbackDevice": True,
     }
-    pa = FakePyAudio([loopback], [], [_tone_pcm(3200)] * 20)
+    pa = FakePyAudio([loopback], [], [])  # never produces frames (e.g. ASIO exclusive mode)
     calls = [0]
 
     def stop_on_second():
@@ -161,5 +179,22 @@ def test_record_audio_cancels_cleanly_when_check_raises(tmp_path: Path):
     with pytest.raises(Stopped):
         audio.record_audio(1.0, source="system", check=stop_on_second,
                            out_dir=tmp_path, pa_factory=lambda: pa)
+    assert pa.stream is not None and pa.stream.closed and pa.terminated
+    assert list(tmp_path.glob("*.wav")) == []
+
+
+def test_record_audio_times_out_cleanly_on_idle_or_asio_device(tmp_path: Path):
+    loopback = {
+        "index": 0,
+        "name": "Main 1/2 (Minifuse 2) [Loopback]",
+        "maxInputChannels": 2,
+        "defaultSampleRate": 48000.0,
+        "isLoopbackDevice": True,
+    }
+    pa = FakePyAudio([loopback], [], [])  # zero frames delivered by WASAPI
+    started = time.monotonic()
+    with pytest.raises(BackendError, match="ASIO"):
+        audio.record_audio(0.5, source="system", out_dir=tmp_path, pa_factory=lambda: pa)
+    assert time.monotonic() - started < 2.0
     assert pa.stream is not None and pa.stream.closed and pa.terminated
     assert list(tmp_path.glob("*.wav")) == []
