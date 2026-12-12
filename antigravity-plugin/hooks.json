@@ -1,0 +1,31 @@
+{
+  "cua-hand-back": {
+    "enabled": true,
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "\"C:\\Tools\\computer-universal-access\\.venv\\Scripts\\cua-mcp.exe\" hand-back --antigravity",
+        "timeout": 5
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "ask_question",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"C:\\Tools\\computer-universal-access\\.venv\\Scripts\\cua-mcp.exe\" hand-back --antigravity",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "\"C:\\Tools\\computer-universal-access\\.venv\\Scripts\\cua-mcp.exe\" hand-back --antigravity",
+        "timeout": 5
+      }
+    ]
+  }
+}

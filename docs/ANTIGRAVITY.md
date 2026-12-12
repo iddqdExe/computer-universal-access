@@ -1,73 +1,66 @@
 # Computer Universal Access — Интеграция с Google Antigravity
 
-Эта ветка (`feat/antigravity`) адаптирует MCP-сервер `computer-universal-access` (`feat/windows-backend`) под среду **Google Antigravity** на Windows 11 (с полным сохранением совместимости с macOS и Claude Code) и подключает его глобально через систему плагинов Antigravity.
+Ветка `feat/antigravity` (форк [`iddqdExe/computer-universal-access`](https://github.com/iddqdExe/computer-universal-access) от `feat/windows-backend`) адаптирует MCP-сервер под **Google Antigravity** на Windows 11, сохраняя полную обратную совместимость с macOS и Claude Code.
 
 ---
 
-## 1. Как устроено подключение
+## 1. Архитектура интеграции
 
-Интеграция разделена на две части:
+Подключение состоит из двух частей:
 
 1. **Репозиторий и окружение MCP-сервера (`uv` + Python 3.13):**
-   `C:\Users\Wurfila\.gemini\antigravity\scratch\computer-universal-access`
-   - Точка входа: `.venv\Scripts\cua-mcp.exe`
-   - Поддержка `CUA_SESSION_ID` для долгоживущего MCP-процесса Antigravity.
-   - Двухпротокольный хук `cua-mcp hand-back --antigravity` (camelCase protojson `PreInvocation` / `PreToolUse` / `Stop`).
-   - Расширенный поиск окна хост-приложения (`host_app_pid`) с поддержкой многопроцессной архитектуры Electron / Antigravity.
+   - Точка входа: `<REPO_PATH>\.venv\Scripts\cua-mcp.exe`
+   - Переменная `CUA_SESSION_ID` для долгоживущего MCP-процесса Antigravity.
+   - Двухпротокольный хук `cua-mcp hand-back --antigravity` (camelCase protojson `PreInvocation` / `PreToolUse` / `Stop` под `cmd /c`).
+   - Расширенный поиск окна хост-приложения (`host_app_pid`) с фолбэком для многопроцессного Electron / Antigravity.
+   - Инструмент **`record_audio`** (29-й инструмент MCP) — запись системного звука (WASAPI Loopback, включая Voicemeeter) или микрофона в `.wav` для прямого прослушивания агентом через `read_file`.
 
-2. **Глобальный плагин Antigravity (активен во всех проектах по умолчанию):**
-   `C:\Users\Wurfila\.gemini\config\plugins\computer-universal-access\`
+2. **Глобальный плагин Antigravity (`~/.gemini/config/plugins/computer-universal-access/`):**
+   Готовый шаблон лежит в папке [`antigravity-plugin/`](../antigravity-plugin/):
    - `plugin.json` — манифест плагина (`customization://computer-universal-access`).
-   - `mcp_config.json` — регистрирует MCP-сервер `cua-computer` (28 инструментов).
-   - `hooks.json` — включает `hand-back` (автоматический возврат фокуса окну Antigravity в конце хода или при вопросе пользователю через `ask_question`, с обратным возвратом в тестируемое окно при продолжении работы).
+   - `mcp_config.json` — регистрирует MCP-сервер `cua-computer` (29 инструментов).
+   - `hooks.json` — включает `hand-back` (автовозврат фокуса в окно Antigravity в конце хода или на `ask_question`, и возврат в тестируемое окно при продолжении работы).
    - `rules/AGENTS.md` — глобальные правила маршрутизации и безопасности (всегда активны).
-   - `skills/testing-with-computer-access/SKILL.md` — подробный навык (runbook) по GUI/E2E-тестированию приложений в будущих проектах.
+   - `skills/testing-with-computer-access/SKILL.md` — пошаговый навык (runbook) для GUI- и аудио-тестирования приложений в будущих проектах.
 
 ---
 
 ## 2. Управление и диагностика
 
-- **Экстренная остановка агента:** нажмите **`Ctrl+Alt+Esc`** (или используйте иконку в системном трее Windows). Все зажатые клавиши/кнопки сразу отпускаются, а инструменты блокируются до вашего разрешения на `resume`.
-- **Включение / выключение всего плагина в Antigravity:** откройте страницу плагина `customization://computer-universal-access` в разделе Customizations (переключение работает на лету без перезапуска).
-- **Отключение только автопереключения фокуса (`hand-back`):** установите `"enabled": false` в `C:\Users\Wurfila\.gemini\config\plugins\computer-universal-access\hooks.json`.
-- **Лог действий:** `%LOCALAPPDATA%\computer-universal-access\logs\actions.log` (вводимый текст, буфер обмена, списки окон и `ui_tree` маскируются — пишется только их размер).
-- **Интерактивный self-test на реальном экране (запускать в обычном окне PowerShell, когда ни одна сессия не удерживает управление):**
+- **Экстренная остановка агента:** нажмите **`Ctrl+Alt+Esc`** (или используйте иконку в системном трее Windows). Если хоткей перехватывается другой программой, задайте `"CUA_HOTKEY": "ctrl+alt+f12"` в `env` файла `mcp_config.json`.
+- **Включение / выключение плагина:** откройте `customization://computer-universal-access` в Antigravity Customizations.
+- **Отключение только автопереключения фокуса (`hand-back`):** установите `"enabled": false` в `hooks.json`.
+- **Лог действий:** `%LOCALAPPDATA%\computer-universal-access\logs\actions.log` (текст, буфер обмена, списки окон, `ui_tree` и аудио маскируются).
+- **Интерактивный self-test на реальном экране (в обычном окне PowerShell, когда сервер не удерживает управление):**
   ```powershell
-  cd C:\Users\Wurfila\.gemini\antigravity\scratch\computer-universal-access
+  cd <REPO_PATH>
   uv run cua-mcp selftest
   ```
 
 ---
 
-## 3. Как тестировать и автоматизировать будущие проекты
+## 3. Тестирование будущих проектов
 
-Благодаря глобальному плагину **в любом новом проекте** агент уже видит MCP-сервер `cua-computer`, правила `rules/AGENTS.md` и навык `testing-with-computer-access`.
+После установки плагина **в любом новом проекте** агент уже видит `cua-computer`, глобальные правила `rules/AGENTS.md` и навык `testing-with-computer-access`.
 
-### Быстрый старт в любом проекте
-Просто попросите агента в чате:
-- *«Собери приложение, запусти его и протестируй основной сценарий через `cua-computer`»*
-- *«Проверь вёрстку и кликабельность элементов нашего окна через `ui_tree` и оконный скриншот `detail="high"`»*
-- *«Открой нативный диалог выбора файла в приложении и проверь импорт тестового файла»*
-
-### Рекомендуемый шаблон для `AGENTS.md` в конкретном проекте
-Если в будущем десктопном проекте (Electron, Tauri, WPF, WinUI, Qt, Flutter, Python GUI, игра) вы хотите закрепить стандартный сценарий GUI-проверки, добавьте в корень этого проекта небольшой блок в `AGENTS.md`:
+### Рекомендуемый блок для `AGENTS.md` в десктопном проекте
 
 ```markdown
-## GUI E2E Testing (`cua-computer`)
+## GUI & Audio E2E Testing (`cua-computer`)
 
-После изменений в UI проверяй приложение вживую через MCP `cua-computer` (обязательно используй skill `testing-with-computer-access`):
+После изменений в UI/аудио проверяй приложение вживую через MCP `cua-computer` (обязательно используй skill `testing-with-computer-access`):
 1. Запусти dev/release сборку приложения в фоне (`run_command` с `IsDaemon: true`).
-2. Найди окно через `list_windows` и зафиксируй его `window_id` как `target` для всех действий ввода.
-3. Работай в оконном режиме `screenshot(window=<window_id>, detail="high")` и предпочитай `ui_tree` + `click_element` слепым кликам по координатам.
-4. По завершении теста закрой тестовое окно и останови фоновый процесс.
+2. Найди окно через `list_windows` и передавай его `window_id` как `target` во все действия ввода.
+3. Работай через `ui_tree` + `click_element` и оконные скриншоты `screenshot(window=<window_id>, detail="high")`.
+4. Для проверки звука, речи или эффектов используй `record_audio(duration_s=5.0, source="system")` + `read_file`.
+5. По завершении закрой тестовое окно, восстанови буфер обмена и вызови `release_all`.
 ```
 
 ---
 
-## 4. Обновление и разработка
+## 4. Разработка и тесты
 
 ```powershell
-cd C:\Users\Wurfila\.gemini\antigravity\scratch\computer-universal-access
 uv sync
 uv run pytest
 uv run ruff check src tests

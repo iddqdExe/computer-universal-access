@@ -1,0 +1,12 @@
+{
+  "name": "computer-universal-access",
+  "displayName": "Computer Universal Access",
+  "version": "0.2.0",
+  "description": "Native desktop control, GUI testing, and system audio listening MCP server for Windows and macOS: screenshots, mouse, keyboard, window targeting, UI Automation trees, WASAPI loopback audio, and hand-back focus hooks.",
+  "repository": "https://github.com/WurfilaXDD/computer-universal-access",
+  "suggestedPrompts": [
+    "Проверь готовность управления компьютером через check_setup и покажи список открытых окон",
+    "Протестируй GUI запущенного десктопного приложения через ui_tree и оконные скриншоты",
+    "Запиши 5 секунд системного звука через record_audio и опиши, что сейчас играет"
+  ]
+}
