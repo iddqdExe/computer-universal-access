@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Literal, Protocol
 
 from PIL import Image
@@ -15,6 +16,7 @@ from PIL import Image
 from .geometry import Display, Rect
 
 MouseButton = Literal["left", "right", "middle"]
+AudioSource = Literal["system", "mic"]
 ScrollUnit = Literal["lines", "pixels"]
 ScrollPhase = Literal[
     "none", "began", "changed", "ended", "momentum_begin", "momentum", "momentum_end"
@@ -78,6 +80,17 @@ class UIElement:
     focused: bool
     bounds: Rect
     hidden: bool = False  # centre lies outside its window or a scroll area it is in
+
+
+@dataclass(frozen=True)
+class AudioClip:
+    path: Path
+    device: str
+    duration_s: float
+    sample_rate: int
+    channels: int
+    peak: float
+    silent: bool
 
 
 class ElementList(list[UIElement]):

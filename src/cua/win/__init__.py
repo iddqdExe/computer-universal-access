@@ -13,6 +13,8 @@ from PIL import Image
 
 from ..core.backend import (
     AppWindow,
+    AudioClip,
+    AudioSource,
     GestureKind,
     GesturePhase,
     UIElement,
@@ -20,7 +22,7 @@ from ..core.backend import (
 )
 from ..core.control import Control
 from ..core.geometry import Display
-from . import api, checks, clipboard, dpi, heldstate, integrity
+from . import api, audio, checks, clipboard, dpi, heldstate, integrity
 from . import apps as _apps
 from . import capture as _capture
 from . import displays as _displays
@@ -136,6 +138,16 @@ class WinBackend:
 
     def clipboard_set(self, text: str) -> None:
         clipboard.set(text)
+
+    def record_audio(
+        self,
+        duration_s: float = 5.0,
+        source: AudioSource = "system",
+        device: str | None = None,
+        *,
+        check: Callable[[], None] | None = None,
+    ) -> AudioClip:
+        return audio.record_audio(duration_s, source, device, check=check)
 
     def bind_control(self, control: Control) -> None:
         """The server's control: a ui_tree walk ends when the user stops or the call is

@@ -25,7 +25,7 @@ EXPECTED_TOOL_NAMES = {
     "mouse_move", "click", "drag", "mouse_down", "mouse_up", "mouse_move_relative",
     "scroll", "type_text", "key", "key_down", "key_up", "gesture", "run_sequence", "wait",
     "list_windows", "focus_window", "launch_app", "clipboard_get", "clipboard_set",
-    "ui_tree", "click_element", "focus_element", "release_all", "resume",
+    "ui_tree", "click_element", "focus_element", "release_all", "resume", "record_audio",
 }
 
 
@@ -56,7 +56,7 @@ def text(result):
 async def test_tool_names(server):
     async with Client(server) as c:
         names = {t.name for t in (await c.list_tools()).tools}
-    assert names == EXPECTED_TOOL_NAMES and len(names) == 28
+    assert names == EXPECTED_TOOL_NAMES and len(names) == 29
 
 
 async def test_screenshot_returns_scaled_jpeg(server):
@@ -914,6 +914,17 @@ async def test_a_view_only_server_still_refuses_release_all(fake, tmp_path):
     async with Client(server) as c:
         r = await c.call_tool("release_all", {})
     assert r.is_error and "Another agent session" in text(r)
+
+
+async def test_record_audio_returns_clip_summary_and_respects_stop(server, runtime, fake):
+    async with Client(server) as c:
+        r = await c.call_tool("record_audio", {"duration_s": 2.0, "source": "system"})
+        assert not r.is_error
+        body = text(r)
+        assert "2.0s" in body and "Fake Loopback" in body and ".wav" in body
+        runtime.control.stop("hotkey")
+        stopped = await c.call_tool("record_audio", {"duration_s": 1.0})
+        assert stopped.is_error and "Stopped by the user" in text(stopped)
 
 
 # --- final review fixes ---------------------------------------------------------------

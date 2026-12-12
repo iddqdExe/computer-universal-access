@@ -1,0 +1,165 @@
+"""Unit tests for Windows WASAPI loopback / microphone audio capture."""
+
+from __future__ import annotations
+
+import os
+import struct
+import time
+import wave
+from pathlib import Path
+
+import pytest
+
+from cua.core.backend import BackendError
+from cua.core.control import Stopped
+from cua.win import audio
+
+
+class FakeStream:
+    def __init__(self, chunks: list[bytes]) -> None:
+        self._chunks = list(chunks)
+        self.closed = False
+        self.stopped = False
+
+    def read(self, frames: int, exception_on_overflow: bool = False) -> bytes:
+        if self._chunks:
+            return self._chunks.pop(0)
+        return b"\x00\x00" * frames
+
+    def stop_stream(self) -> None:
+        self.stopped = True
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class FakePyAudio:
+    def __init__(self, loopbacks: list[dict], inputs: list[dict], chunks: list[bytes]) -> None:
+        self._loopbacks = loopbacks
+        self._inputs = inputs
+        self._chunks = chunks
+        self.opened: list[dict] = []
+        self.stream: FakeStream | None = None
+        self.terminated = False
+
+    def __enter__(self) -> FakePyAudio:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.terminated = True
+
+    def get_default_wasapi_loopback(self) -> dict:
+        if not self._loopbacks:
+            raise OSError("no default loopback")
+        return self._loopbacks[0]
+
+    def get_loopback_device_info_generator(self):
+        yield from self._loopbacks
+
+    def get_default_input_device_info(self) -> dict:
+        if not self._inputs:
+            raise OSError("no default input")
+        return self._inputs[0]
+
+    def get_device_count(self) -> int:
+        return len(self._loopbacks) + len(self._inputs)
+
+    def get_device_info_by_index(self, idx: int) -> dict:
+        return (self._loopbacks + self._inputs)[idx]
+
+    def open(self, **kwargs) -> FakeStream:
+        self.opened.append(kwargs)
+        self.stream = FakeStream(self._chunks)
+        return self.stream
+
+
+def _tone_pcm(samples: int, amplitude: int = 16384) -> bytes:
+    return struct.pack(f"<{samples}h", *([amplitude, -amplitude] * (samples // 2)))
+
+
+def test_peak_level_measures_silence_and_signal():
+    assert audio.peak_level(b"") == 0.0
+    assert audio.peak_level(b"\x00\x00" * 100) == 0.0
+    assert abs(audio.peak_level(_tone_pcm(100, 16384)) - 0.5) < 0.01
+
+
+def test_prune_old_removes_only_stale_wavs(tmp_path: Path):
+    stale = tmp_path / "cua-old.wav"
+    fresh = tmp_path / "cua-new.wav"
+    other = tmp_path / "notes.txt"
+    for p in (stale, fresh, other):
+        p.write_bytes(b"data")
+    old_ts = time.time() - 7200
+    os.utime(stale, (old_ts, old_ts))
+    os.utime(other, (old_ts, old_ts))
+
+    audio.prune_old(tmp_path, max_age_s=3600)
+
+    assert not stale.exists()
+    assert fresh.exists()
+    assert other.exists()
+
+
+def test_record_audio_captures_system_loopback_wav(tmp_path: Path):
+    loopback = {
+        "index": 3,
+        "name": "Voicemeeter Input (VB-Audio) [Loopback]",
+        "maxInputChannels": 2,
+        "defaultSampleRate": 16000.0,
+        "isLoopbackDevice": True,
+    }
+    chunk = _tone_pcm(3200, 16384)  # 1600 stereo frames = 0.1 s at 16 kHz
+    pa = FakePyAudio([loopback], [], [chunk] * 5)
+
+    clip = audio.record_audio(0.5, source="system", out_dir=tmp_path, pa_factory=lambda: pa)
+
+    assert clip.path.exists() and clip.path.suffix == ".wav"
+    assert clip.device == loopback["name"]
+    assert clip.sample_rate == 16000 and clip.channels == 2
+    assert not clip.silent and abs(clip.peak - 0.5) < 0.01
+    assert pa.opened[0]["input_device_index"] == 3
+    assert pa.stream is not None and pa.stream.closed and pa.terminated
+    with wave.open(str(clip.path), "rb") as wf:
+        assert (wf.getnchannels(), wf.getsampwidth(), wf.getframerate()) == (2, 2, 16000)
+        assert wf.getnframes() == 8000
+
+
+def test_record_audio_selects_mic_by_substring_and_errors_on_unknown(tmp_path: Path):
+    mics = [
+        {"index": 1, "name": "Default Mic", "maxInputChannels": 1,
+         "defaultSampleRate": 16000.0, "isLoopbackDevice": False},
+        {"index": 2, "name": "HyperX QuadCast", "maxInputChannels": 1,
+         "defaultSampleRate": 16000.0, "isLoopbackDevice": False},
+    ]
+    pa = FakePyAudio([], mics, [b"\x00\x00" * 1600] * 5)
+    clip = audio.record_audio(0.5, source="mic", device="quadcast",
+                              out_dir=tmp_path, pa_factory=lambda: pa)
+    assert clip.device == "HyperX QuadCast" and clip.silent
+
+    pa2 = FakePyAudio([], mics, [])
+    with pytest.raises(BackendError, match="HyperX QuadCast"):
+        audio.record_audio(0.5, source="mic", device="nonexistent",
+                           out_dir=tmp_path, pa_factory=lambda: pa2)
+
+
+def test_record_audio_cancels_cleanly_when_check_raises(tmp_path: Path):
+    loopback = {
+        "index": 0,
+        "name": "Speakers [Loopback]",
+        "maxInputChannels": 2,
+        "defaultSampleRate": 16000.0,
+        "isLoopbackDevice": True,
+    }
+    pa = FakePyAudio([loopback], [], [_tone_pcm(3200)] * 20)
+    calls = [0]
+
+    def stop_on_second():
+        calls[0] += 1
+        if calls[0] >= 2:
+            raise Stopped()
+
+    with pytest.raises(Stopped):
+        audio.record_audio(1.0, source="system", check=stop_on_second,
+                           out_dir=tmp_path, pa_factory=lambda: pa)
+    assert pa.stream is not None and pa.stream.closed and pa.terminated
+    assert list(tmp_path.glob("*.wav")) == []

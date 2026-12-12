@@ -45,6 +45,8 @@ class ActionLog:
         elif tool == "screenshot" and params.get("window") is not None:
             size = _IMAGE_SIZE.search(result)  # the caption quotes window titles
             result = f"<window screenshot: {size.group(0)}>" if size else "<window screenshot>"
+        elif tool == "record_audio":
+            result = f"<audio: {params.get('duration_s', 5.0)}s {params.get('source', 'system')}>"
         self._logger.info("%s %s -> %s", tool, _mask(params), result[:200])
         for h in self._logger.handlers:
             h.flush()

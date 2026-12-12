@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import os
+import tempfile
 from collections.abc import Callable
+from pathlib import Path
 from typing import Literal
 
 from PIL import Image
 
 from .core.backend import (
     AppWindow,
+    AudioClip,
+    AudioSource,
     BackendError,
     GestureKind,
     GesturePhase,
@@ -190,3 +194,19 @@ class FakeBackend:
 
     def setup_hints(self) -> list[str]:
         return ["Fake backend: nothing to set up."]
+
+    def record_audio(
+        self,
+        duration_s: float = 5.0,
+        source: AudioSource = "system",
+        device: str | None = None,
+        *,
+        check: Callable[[], None] | None = None,
+    ) -> AudioClip:
+        if check is not None:
+            check()
+        self._record("record_audio", duration_s, source, device)
+        name = device or ("Fake Loopback" if source == "system" else "Fake Mic")
+        path = Path(tempfile.gettempdir()) / "cua-audio-fake.wav"
+        return AudioClip(path=path, device=name, duration_s=duration_s,
+                         sample_rate=48000, channels=2, peak=0.42, silent=False)
