@@ -43,6 +43,17 @@ def test_no_host_app_means_no_mark(fake, tmp_path):
     assert not (tmp_path / "s1.json").exists()
 
 
+@pytest.mark.parametrize("before", [1000, None])  # None: the app had no window yet
+def test_each_new_mark_looks_for_the_host_again(fake, tmp_path, before):
+    fake.host = before
+    server = HandBack(fake, "s1", tmp_path)
+    server.mark_acted()
+    (tmp_path / "s1.json").unlink(missing_ok=True)  # the user's next prompt
+    fake.host = 2000  # the app was restarted, and the server outlived its window
+    server.mark_acted()
+    assert read(tmp_path, "s1")["host_pid"] == 2000
+
+
 def test_marking_again_keeps_what_a_prompt_remembered(fake, tmp_path):
     write(tmp_path, "s1", host_pid=1000, restore_pid=77)
     HandBack(fake, "s1", tmp_path).mark_acted()
@@ -209,6 +220,11 @@ def test_antigravity_pre_invocation_omitted_zero_clears_marker_and_bool_false_is
 @pytest.mark.parametrize("event", [
     {"hookEventName": "PreToolUse", "toolCall": {"name": "ask_question"}},
     {"hookEventName": "Stop", "terminationReason": "NO_TOOL_CALL", "continuationActive": False},
+    # an earlier Stop hook made the agent go on: this is the end of what it went on with
+    {"hookEventName": "Stop", "executionNum": 1, "continuationActive": True},
+    {"hookEventName": "Stop", "conversationId": "chat", "rootConversationId": "chat"},
+    # a subagent's question is for the user all the same
+    {"hookEventName": "PreToolUse", "conversationId": "sub", "rootConversationId": "chat"},
 ])
 def test_antigravity_pre_tool_use_and_stop_bring_host_forward(fake, tmp_path, event):
     write(tmp_path, "antigravity", host_pid=1000)
@@ -218,10 +234,12 @@ def test_antigravity_pre_tool_use_and_stop_bring_host_forward(fake, tmp_path, ev
     assert fake.front == 1000 and read(tmp_path, "antigravity")["restore_pid"] == 77
 
 
-def test_antigravity_stop_with_continuation_active_does_not_steal_focus(fake, tmp_path):
+@pytest.mark.parametrize("name", ["PreInvocation", "Stop"])
+def test_the_turn_of_an_antigravity_subagent_is_not_the_chats(fake, tmp_path, name):
     write(tmp_path, "antigravity", host_pid=1000)
     fake.front = 77
-    cont = {"hookEventName": "Stop", "continuationActive": True}
-    assert not applies(cont, tmp_path, session_id="antigravity")
-    run_hook(cont, fake, tmp_path, session_id="antigravity")
+    event = {"hookEventName": name, "conversationId": "sub", "rootConversationId": "chat"}
+    assert not turn_started(event, tmp_path, session_id="antigravity")
+    assert not applies(event, tmp_path, session_id="antigravity")
+    run_hook(event, fake, tmp_path, session_id="antigravity")
     assert fake.front == 77 and read(tmp_path, "antigravity")["restore_pid"] is None

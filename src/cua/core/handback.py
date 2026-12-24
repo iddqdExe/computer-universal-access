@@ -91,18 +91,14 @@ class HandBack:
     def __init__(self, backend: Backend, session_id: str, directory: Path) -> None:
         self._backend = backend
         self._path = directory / f"{session_id}.json"
-        self._host: int | None = None
-        self._host_known = False
 
     def _host_pid(self) -> int | None:
-        if not self._host_known:
-            try:
-                self._host = self._backend.host_app_pid()
-            except Exception as exc:
-                print(f"cua: could not find the host app window: {exc!r}",
-                      file=sys.stderr)
-            self._host_known = True
-        return self._host
+        """Looked up for each new mark: the server may outlive the app's window."""
+        try:
+            return self._backend.host_app_pid()
+        except Exception as exc:
+            print(f"cua: could not find the host app window: {exc!r}", file=sys.stderr)
+            return None
 
     def mark_acted(self) -> None:
         try:
@@ -136,23 +132,23 @@ class HandBack:
                 print(f"cua: could not update the session marker: {exc!r}", file=sys.stderr)
 
 
+def _from_subagent(event: dict[str, Any]) -> bool:
+    own, root = event.get("conversationId"), event.get("rootConversationId")
+    return bool(own and root) and own != root
+
+
 def _event_target(event: Any, session_id: str | None) -> tuple[str | None, str | None, bool]:
     """(session_id, event_name, is_antigravity) for a hook payload."""
     if not isinstance(event, dict):
         return None, None, False
     if is_antigravity_event(event):
+        name = event["hookEventName"]
+        if name in ("PreInvocation", "Stop") and _from_subagent(event):
+            return None, name, True  # its turn starts and ends inside the chat's
         sid = session_id if valid_session(session_id) else None
-        return sid, event.get("hookEventName"), True
+        return sid, name, True
     sid = event.get("session_id")
     return (sid if valid_session(sid) else None), event.get("hook_event_name"), False
-
-
-def _should_hand_back(event: dict[str, Any], event_name: str | None, is_agy: bool) -> bool:
-    if event_name not in HAND_BACK:
-        return False
-    if is_agy and event_name == "Stop" and bool(event.get("continuationActive")):
-        return False
-    return True
 
 
 def applies(event: Any, directory: Path, *, session_id: str | None = None) -> bool:
@@ -160,7 +156,7 @@ def applies(event: Any, directory: Path, *, session_id: str | None = None) -> bo
     sid, name, is_agy = _event_target(event, session_id)
     if sid is None:
         return False
-    if is_agy and not _should_hand_back(event, name, True):
+    if is_agy and name not in HAND_BACK:
         return False
     return (directory / f"{sid}.json").exists()
 
@@ -184,8 +180,8 @@ def run_hook(
     event: Any, backend: Backend, directory: Path, *, session_id: str | None = None
 ) -> None:
     """The hook's side: one Claude Code or Antigravity hook event for the session."""
-    sid, name, is_agy = _event_target(event, session_id)
-    if sid is None or not _should_hand_back(event, name, is_agy):
+    sid, name, _ = _event_target(event, session_id)
+    if sid is None or name not in HAND_BACK:
         return
     path = directory / f"{sid}.json"
     marker = _read(path)

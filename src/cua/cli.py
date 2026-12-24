@@ -55,8 +55,9 @@ def hand_back_main(stdin: TextIO | None = None, *, antigravity: bool = False) ->
     event: Any = None
     is_agy = antigravity
     try:
-        raw = (stdin or sys.stdin).read() or "null"
-        event = json.loads(raw)
+        stream = stdin or sys.stdin
+        # The bytes: hooks send UTF-8, but Windows opens stdin in the system's code page.
+        event = json.loads(getattr(stream, "buffer", stream).read() or "null")
         if is_antigravity_event(event):
             is_agy = True
         sid = antigravity_session() if is_agy else None

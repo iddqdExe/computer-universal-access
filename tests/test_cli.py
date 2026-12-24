@@ -142,3 +142,16 @@ def test_antigravity_invalid_session_env_does_nothing_and_emits_valid_json(
     cli.hand_back_main(io.StringIO(json.dumps({"hookEventName": "Stop"})), antigravity=True)
     assert json.loads(capsys.readouterr().out) == {"decision": "stop"}
     assert (directory / "antigravity.json").exists()
+
+
+def test_a_cyrillic_prompt_is_read_whatever_the_code_page_of_stdin(tmp_path, monkeypatch, capsys):
+    agy_marked(tmp_path, monkeypatch)
+    fake = FakeBackend()
+    fake.front = 77
+    monkeypatch.setattr(cli, "make_backend", lambda: fake)
+    event = {"hookEventName": "Stop", "lastUserInput": "Исправь"}
+    payload = io.BytesIO(json.dumps(event, ensure_ascii=False).encode("utf-8"))
+    # stdin as a Russian Windows opens it: cp1251 has no character for a byte of "И"
+    cli.hand_back_main(io.TextIOWrapper(payload, encoding="cp1251"), antigravity=True)
+    assert json.loads(capsys.readouterr().out) == {"decision": "stop"}
+    assert fake.front == 1000
