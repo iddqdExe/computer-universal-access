@@ -7,7 +7,7 @@ description: Use when testing, verifying, debugging, or automating native deskto
 
 ## Overview
 
-`cua-computer` drives real desktop applications through Accessibility (`ui_tree`), window-isolated screenshots, and guarded OS input. Reliable GUI tests isolate one target window, never mix display and window coordinate spaces, and run multi-step pointer gestures atomically in `run_sequence`.
+`cua-computer` drives real desktop applications through Accessibility (`ui_tree`), screenshots of one window, and guarded OS input. Reliable GUI tests isolate one target window, never mix display and window coordinate spaces, and run multi-step pointer gestures atomically in `run_sequence`.
 
 ## When to Use vs Not Use
 
@@ -17,22 +17,24 @@ description: Use when testing, verifying, debugging, or automating native deskto
 ## Project GUI Test Recipe (Follow in Order)
 
 1. **Pre-flight & Window Lock:**
-   - Call `check_setup()` once per session, then `list_windows()` to get the target's `window_id` (e.g. `"w4"`), process label, and display number (`display N: (x, y, w, h)`).
+   - Call `check_setup()` once per session, then `list_windows()` to get the target's `window_id` (e.g. `"1574086"`), process label, and display number (`display N: (x, y, w, h)`).
    - Call `focus_window(window_id="<win_id>")`, then `screenshot(window="<win_id>", detail="high")` (`detail="high"` renders small text at full sharpness; `detail="normal"` is cheaper for large layouts).
+   - The picture also holds whatever lies on top of the window. If the caption says `covered by ...`, focus the window and take it again.
 2. **Never Mix Coordinate Spaces (Critical):**
    - Immediately after `screenshot(window="<win_id>", ...)`, omitting `display` interprets `(x, y)` as **that window image's local pixels** (`0..image_width-1`).
-   - Action tools with default `screenshot=True` return a **whole-display** screenshot and reset subsequent un-qualified `(x, y)` back to **display pixels**! To click multiple points from the same window screenshot, pass `screenshot=False` on intermediate actions or take a fresh `screenshot(window="<win_id>")`.
+   - Any tool that returns a screenshot (every action by default, `wait` too) may switch this. Read its caption before the next click: `actions without display use this image's pixels` means that image; a caption that starts with `display N` means **display pixels**. To click multiple points from the same window screenshot, pass `screenshot=False` on intermediate actions or take a fresh `screenshot(window="<win_id>")`.
    - Coordinates reported by `ui_tree`, `list_windows`, and `cursor_position` are ALWAYS **display-screenshot pixels** (`display N: (x, y, w, h)`). Whenever you use coordinates from `ui_tree` or `list_windows`, you MUST pass `display=N` on `click`, `drag`, `mouse_move`, `scroll`, or inside each `run_sequence` point step!
 3. **Accessibility First, Pixels Second:**
    - Call `ui_tree(scope="window", interactive_only=True)` (use `interactive_only=False` to inspect static labels/text).
+   - `ui_tree` and `click_element` take no `target`: they work on the window in front. Call `focus_window` right before, and check that the elements belong to your app. If you see Antigravity's own buttons (a permission card brought its window forward), press none of them: ask the user to allow this server's tools for the turn, then focus the app and read again.
    - Prefer `click_element(element_id="e...")` and `focus_element(element_id="e...")` over raw coordinates.
 4. **Pin `target` on EVERY Input Tool Call:**
    - Pass `target="<win_id>"` (or app/exe name) on EVERY `click`, `drag`, `mouse_down`, `scroll`, `type_text`, `key`, and `run_sequence` call. Never omit `target` on app inputs.
 5. **Text Entry, Windows Shortcuts & Autocomplete Fields:**
    - On Windows, `cmd` is the `Win` logo key (`cmd+left` snaps a window; `cmd+v` opens clipboard history). Always use `ctrl+a`, `ctrl+c`, `ctrl+v`, `ctrl+z` for app shortcuts.
-   - **Never call `type_text` on autocomplete inputs, Cyrillic/emoji strings, or multi-line templates** (`type_text` garbles live-autocomplete boxes). Instead:
-     1. Save original clipboard once with `clipboard_get()`.
-     2. `clipboard_set(text="...")` -> focus/select field -> `key(combo="ctrl+v", target="<win_id>")`.
+   - Use `type_text` by default: it types any text, Cyrillic and emoji included, in any keyboard layout.
+   - Paste instead where typing goes wrong: fields with live autocomplete garble it, and each newline presses Return, which may send. Tell the user first that this replaces what they copied, then `clipboard_set(text="...")` -> focus/select field -> `key(combo="ctrl+v", target="<win_id>")`.
+   - Never call `clipboard_get` to save and restore the clipboard: it reads text only, so a copied picture or files are lost anyway, and it shows you whatever the user copied, maybe a password.
 6. **Atomic Pointer Sequences (`run_sequence`) — Never Split Drags Across Turns:**
    - Holding `mouse_down` across separate tool calls risks idle watchdog auto-release (30 s) and pointer drift. When `drag(x1, y1, x2, y2, display=N, target="<win_id>")` is insufficient (HTML5/WebView2/Explorer DnD, cascading menus, hover tooltips), use ONE `run_sequence(target="<win_id>", steps=[...])`:
      ```json
@@ -52,9 +54,11 @@ description: Use when testing, verifying, debugging, or automating native deskto
      ```
    - Valid `run_sequence` step actions: `move` (`x, y, display?, duration_ms?`), `click` (`x, y, display?, button?, count?`), `mouse_down` (`button?`), `mouse_up` (`button?`), `move_relative` (`dx, dy`), `scroll` (`x, y, direction, amount?, unit?, display?`), `key` (`combo, repeat?, hold_ms?`), `key_down` (`combo`), `key_up` (`combo`), `type` (`text, mode?`), `wait` (`ms`), `screenshot` (`display?`).
 7. **Listening to App / Video Audio (`record_audio`):**
-   - To verify sound effects, speech, or music playing in a desktop app or video on Windows, call `record_audio(duration_s=5.0, source="system")` (WASAPI loopback; `source="mic"` for microphone; `0.5..60` s), then pass the returned `.wav` path to `read_file` to listen directly.
+   - Ask first, unless the user asked for the recording: `source="mic"` hears the room, and `source="system"` hears their calls.
+   - To verify speech or music that is already playing in a desktop app or video, call `record_audio(duration_s=5.0, source="system")` (`0.5..60` s), then pass the returned `.wav` path to `read_file` to listen. If the file does not open, say so and report only the level from the answer. Delete the file when done.
+   - It hears only what plays during the call, and your other actions wait until it ends. The sound of your own click is over before the recording starts, so `silent` or `No audio frames received` after a click does **not** mean the app is mute. Start such a sound from a background command with a delay, or ask the user what they heard.
 8. **Teardown & Hygiene:**
-   - Verify final state (`ui_tree` + `screenshot(window="<win_id>", detail="high")`), restore saved clipboard via `clipboard_set`, close any process you launched for the test, and call `release_all()`.
+   - Verify final state (`focus_window`, then `ui_tree` + `screenshot(window="<win_id>", detail="high")`), close any process you launched for the test, and call `release_all()`.
 
 ## Mandatory Safety & Error Rules
 

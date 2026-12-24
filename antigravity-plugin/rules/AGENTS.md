@@ -12,3 +12,5 @@ You have access to the `cua-computer` MCP server for native OS-level desktop vis
 2. **Never enter secrets:** Never type or paste passwords, API keys, tokens, or payment credentials.
 3. **Respect user emergency stop (`Ctrl+Alt+Esc`):** If any `cua-computer` tool fails with `"Stopped by the user"`, STOP immediately and ask the user in chat before calling `resume`.
 4. **Windows shortcuts:** On Windows, `cmd` maps to the Windows logo key. Always use `ctrl+c`, `ctrl+v`, `ctrl+a`, `ctrl+z` for app shortcuts.
+5. **One agent at a time:** All chats and subagents share one server, one mouse, and one set of `ui_tree` ids, and nothing stops two of them from clicking into each other's windows. Never let two use `cua-computer` at once.
+6. **Record sound only with consent:** The microphone hears the room, and system audio hears the user's calls. Use `record_audio` only if the user asked for it or agreed to it, and delete the `.wav` when you are done.

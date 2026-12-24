@@ -17,6 +17,7 @@ sends nothing anywhere except to the Claude Code session that started it.
 | Area | Tools |
 |---|---|
 | See | `screenshot` (a display, all displays, one window or a region), `list_displays`, `list_windows`, `cursor_position`, `ui_tree`, `clipboard_get`, `wait` |
+| Hear | `record_audio` (Windows only): system audio or the microphone, up to 60 s |
 | Mouse | `click`, `drag`, `mouse_move`, `mouse_down`, `mouse_up`, `mouse_move_relative`, `scroll`, `gesture` (pinch, rotate, swipe and system gestures) |
 | Keyboard | `type_text` (any keyboard layout), `key`, `key_down`, `key_up` |
 | Batches | `run_sequence`: timed steps run locally in one call, up to 60 s |
@@ -84,14 +85,16 @@ items to stop, resume and check permissions; their labels are in Russian for now
 
 **Only one Claude Code session controls the computer at a time.** The first session whose
 server starts takes control. Other sessions get viewing tools only, and their actions fail with
-"Another Claude Code session controls this computer". To move control to another session:
+"Another agent session controls this computer". To move control to another session:
 
 1. Close the controlling session.
 2. Reconnect `computer` in the waiting session (`/mcp`, then Reconnect).
 
 **Privacy.** Screenshots and accessibility trees are sent to the model as part of the
 conversation, like any other tool result. Close or hide what the agent should not see. The
-server's instructions tell the agent never to type passwords or secrets.
+server's instructions tell the agent never to type passwords or secrets. On Windows,
+`record_audio` saves sound to `%TEMP%\cua-audio`, and the agent may send the file to the model to
+listen to it. Recordings older than an hour are deleted when a server starts or records again.
 
 ## Optional: hand-back
 
@@ -194,6 +197,8 @@ claude mcp add --scope user computer -- "C:\Tools\computer-universal-access\.ven
 
 Start a new session and ask Claude to run `check_setup`. Every line should read `granted`;
 `mode` reads `viewing` until the session's first action takes control (see below).
+
+For Google Antigravity, see [docs/ANTIGRAVITY.md](docs/ANTIGRAVITY.md) (in Russian).
 
 How it differs from the Mac:
 
