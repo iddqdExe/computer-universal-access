@@ -2,7 +2,7 @@ name: windows
 
 on:
   push:
-    branches: [feat/windows-backend]
+    branches: [feat/windows-backend, feat/antigravity]
   workflow_dispatch:
 
 jobs:
