@@ -763,6 +763,8 @@ def test_host_app_pid_is_the_outermost_ancestor_with_a_window_below_the_shell(de
     desktop.windows = [window(100, exe="explorer"), window(200, exe="windowsterminal")]
     monkeypatch.setattr(procs, "started_at", lambda pid: 0)
     monkeypatch.setattr(windows, "shell_pid", lambda: 100)
+    names = {OWN: ("Python", "python"), 300: ("Claude", "claude")}
+    monkeypatch.setattr(procs, "process_names", names.get)
     assert apps.host_app_pid() == 200
     monkeypatch.setattr(procs, "started_at", {OWN: 9, 300: 8, 200: 10, 100: 1}.get)
     assert apps.host_app_pid() is None  # 300's parent ended, its pid is a newer process's
@@ -791,6 +793,15 @@ def test_sibling_window_pid_ignores_generic_shells_and_runners():
         window(100, exe="explorer"),
     ]
     assert apps.sibling_window_pid(chain, listed, exes.get, shell=100) is None
+
+
+@pytest.mark.parametrize("cli", ["claude", "node"])
+def test_sibling_window_pid_does_not_take_a_command_line_tool_for_an_app(cli):
+    # the Claude Code CLI (300) in a console whose window belongs to no ancestor, while another
+    # program of the same name, Claude Desktop (900), is open
+    chain = [400, 300, 200, 100]
+    exes = {400: "python", 300: cli, 200: "powershell", 100: "explorer"}
+    assert apps.sibling_window_pid(chain, [window(900, exe=cli)], exes.get, shell=100) is None
 
 
 def test_host_app_pid_falls_back_to_sibling_electron_window(desktop, monkeypatch):

@@ -354,9 +354,10 @@ def activate_app(pid: int) -> None:
         raise BackendError(f"No running app with pid {pid}.")
 
 
+# Never the host by name alone: the Claude Code CLI and Claude Desktop are both claude.exe.
 NON_HOST_EXES = frozenset({
-    "", "bash", "cmd", "conhost", "cua-mcp", "explorer", "git",
-    "language_server", "powershell", "pwsh", "python", "python3", "pythonw", "sh", "uv",
+    "", "bash", "claude", "cmd", "conhost", "cua-mcp", "explorer", "git", "language_server",
+    "node", "powershell", "pwsh", "python", "python3", "pythonw", "sh", "uv",
 })
 
 
