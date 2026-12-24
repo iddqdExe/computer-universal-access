@@ -54,8 +54,8 @@ from .ui import BORDER_WIDTH, ORANGE, WinUI
 REPORT_VERSION = 1
 PROMPT = "Не трогайте мышь и клавиатуру около минуты. Нажмите Enter, чтобы начать"
 NOT_WINDOWS = "Самопроверка cua-mcp selftest работает только на Windows; ничего не сделано."
-IN_USE = ("Компьютером сейчас управляет Claude Code (сервер computer). Закройте Claude Code или "
-          "отключите в нём computer и запустите самопроверку снова; ничего не сделано.")
+IN_USE = ("Компьютером сейчас управляет агент. Закройте Claude Code или Antigravity либо отключите "
+          "там сервер computer (cua-computer) и запустите самопроверку снова; ничего не сделано.")
 HOTKEY_NOTICE = ("В конце попросим нажать {label} — это проверка остановки; просьба появится в "
                  "этом окне")
 HOTKEY_REQUEST = "Нажмите {label}, чтобы проверить остановку (жду {seconds} с)"

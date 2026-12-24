@@ -9,7 +9,7 @@ from collections.abc import Callable
 HINTS: dict[str, str] = {
     "per_monitor_dpi": (
         "DPI awareness is not Per-Monitor V2, so coordinates may be scaled on screens above "
-        "100%. Restart the Claude Code session; if it persists, do not run it under a "
+        "100%. Restart the app this session runs in; if it persists, do not run it under a "
         "compatibility mode."),
     "input_desktop": (
         "Input goes to another desktop (the screen is locked or a Windows security prompt is "

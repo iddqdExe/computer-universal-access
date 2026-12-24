@@ -133,7 +133,7 @@ def test_selftest_leaves_a_computer_in_use_alone(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(selftest.TestWindowProcess, "start", never)
     assert selftest.run(tmp_path / "report", yes=False, full_screens=False) == 1
     err = capsys.readouterr().err
-    assert "Claude Code" in err and "computer" in err
+    assert all(name in err for name in ("Claude Code", "Antigravity", "computer"))
     assert not (tmp_path / "report").exists()
 
 
