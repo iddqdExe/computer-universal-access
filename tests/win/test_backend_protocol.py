@@ -24,5 +24,6 @@ def test_the_win_backend_has_every_backend_method():
     missing = [n for n in METHODS if n not in bound_in_init and not _has(WinBackend, n)]
     assert missing == []
     assert _has(WinBackend, "platform")
+    assert _has(WinBackend, "record_audio")  # not in the protocol: Windows only
     init = inspect.getsource(WinBackend.__init__)
     assert [n for n in bound_in_init if f"self.{n} =" not in init] == []

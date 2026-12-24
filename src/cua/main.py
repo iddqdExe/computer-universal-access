@@ -117,6 +117,12 @@ def main() -> None:
         else:
             if released:
                 _log(f"released {', '.join(released)} left held by a previous server")
+        from .win import audio
+
+        try:
+            audio.prune_old(audio.default_audio_dir())  # else the last one would stay for good
+        except OSError as exc:
+            _log(f"could not delete old recordings: {exc!r}")
     lock = InstanceLock(Path(tempfile.gettempdir()) / LOCK_NAME)
     uis: list[Any] = []  # the Windows UI, once control is taken
     if backend.platform == "win32":

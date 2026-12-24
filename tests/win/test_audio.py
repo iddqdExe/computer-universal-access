@@ -102,17 +102,18 @@ def test_peak_level_measures_silence_and_signal():
 
 def test_prune_old_removes_only_stale_wavs(tmp_path: Path):
     stale = tmp_path / "cua-old.wav"
+    unfinished = tmp_path / "cua-older.wav.tmp"  # the server was killed while it wrote
     fresh = tmp_path / "cua-new.wav"
     other = tmp_path / "notes.txt"
-    for p in (stale, fresh, other):
+    for p in (stale, unfinished, fresh, other):
         p.write_bytes(b"data")
     old_ts = time.time() - 7200
-    os.utime(stale, (old_ts, old_ts))
-    os.utime(other, (old_ts, old_ts))
+    for p in (stale, unfinished, other):
+        os.utime(p, (old_ts, old_ts))
 
     audio.prune_old(tmp_path, max_age_s=3600)
 
-    assert not stale.exists()
+    assert not stale.exists() and not unfinished.exists()
     assert fresh.exists()
     assert other.exists()
 
@@ -228,3 +229,61 @@ def test_record_audio_reports_a_device_that_cannot_be_opened(tmp_path: Path):
     with pytest.raises(BackendError, match=r"Speakers \(7\.1\).*Invalid number of channels"):
         audio.record_audio(0.5, source="system", out_dir=tmp_path, pa_factory=lambda: pa)
     assert pa.terminated
+
+
+MICS = [
+    {"index": 1, "name": "Webcam", "maxInputChannels": 1, "defaultSampleRate": 16000.0},
+    {"index": 2, "name": "Headset", "maxInputChannels": 1, "defaultSampleRate": 16000.0},
+]
+OUTPUTS = [
+    {"index": 3, "name": "HDMI monitor [Loopback]", "maxInputChannels": 1,
+     "defaultSampleRate": 16000.0, "isLoopbackDevice": True},
+    {"index": 4, "name": "Speakers [Loopback]", "maxInputChannels": 1,
+     "defaultSampleRate": 16000.0, "isLoopbackDevice": True},
+]
+
+
+@pytest.mark.parametrize("blank", ["", "  "])
+@pytest.mark.parametrize(("source", "default"), [("mic", 2), ("system", 4)])
+def test_a_blank_device_is_the_default_one_not_the_first(tmp_path, source, default, blank):
+    pa = FakePyAudio(OUTPUTS, MICS, [_tone_pcm(1600)] * 5)
+    pa.get_default_input_device_info = lambda: MICS[1]
+    pa.get_default_wasapi_loopback = lambda: OUTPUTS[1]
+    audio.record_audio(0.5, source=source, device=blank, out_dir=tmp_path, pa_factory=lambda: pa)
+    assert pa.opened[0]["input_device_index"] == default
+
+
+def test_a_microphone_that_goes_away_leaves_what_it_recorded(tmp_path, monkeypatch):
+    def gone(stream):
+        raise OSError(-9999, "Unanticipated host error")
+
+    monkeypatch.setattr(FakeStream, "stop_stream", gone)
+    pa = FakePyAudio([], MICS, [_tone_pcm(1600)] * 2)  # 0.2 s, then it is unplugged
+    clip = audio.record_audio(0.5, source="mic", out_dir=tmp_path, pa_factory=lambda: pa)
+    assert clip.duration_s == pytest.approx(0.2) and clip.path.exists()
+    assert pa.stream is not None and pa.stream.closed
+
+
+def test_a_recording_that_cannot_be_saved_leaves_no_file(tmp_path, monkeypatch):
+    def full(wav, data):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(wave.Wave_write, "writeframes", full)
+    pa = FakePyAudio([], MICS, [_tone_pcm(1600)] * 5)
+    with pytest.raises(OSError, match="No space left"):
+        audio.record_audio(0.5, source="mic", out_dir=tmp_path, pa_factory=lambda: pa)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_click_of_60_ms_is_heard(tmp_path):
+    sound = _tone_pcm(960)  # 60 ms at 16 kHz
+
+    class FullBuffersOnly(FakePyAudio):  # PortAudio keeps back a buffer that is not full
+        def open(self, **kwargs):
+            size = 2 * kwargs["channels"] * kwargs["frames_per_buffer"]
+            self._chunks = [sound[i:i + size] for i in range(0, len(sound) - size + 1, size)]
+            return super().open(**kwargs)
+
+    clip = audio.record_audio(0.5, source="system", out_dir=tmp_path,
+                              pa_factory=lambda: FullBuffersOnly(OUTPUTS, [], []))
+    assert not clip.silent

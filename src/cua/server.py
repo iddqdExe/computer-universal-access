@@ -142,9 +142,7 @@ cmd is the Windows key (use ctrl+c to copy, alt+tab to switch apps); fn does not
 gesture: pinch works as ctrl+wheel zoom; mission_control = Task View, show_desktop,
 next_space/previous_space = virtual desktops; rotate, swipe, smart_zoom are not available.
 Windows blocks input to apps that run as administrator, the lock screen and UAC prompts:
-such actions fail with "Not done".
-record_audio captures system audio (WASAPI loopback) or microphone to a temporary .wav file
-so you can read and listen to it directly."""
+such actions fail with "Not done"."""
 
 
 def instructions(platform: str) -> str:
@@ -449,7 +447,7 @@ class Runtime:
             result = f"ERROR: {exc}"
             raise
         except (Stopped, Interrupted, BackendError, CoordinateError, KeyNameError,
-                ValueError) as exc:
+                ValueError, OSError) as exc:
             result = f"ERROR: {exc}"
             raise ToolError(str(exc)) from exc
         finally:
@@ -680,16 +678,21 @@ def build_server(
             source: Literal["system", "mic"] = "system",
             device: str | None = None,
         ) -> str:
-            """Record system audio (what is playing on this computer, via WASAPI loopback on
-            Windows) or the microphone to a temporary .wav file, then inspect it with your file
-            reader to hear speech, music, or app sounds. Stops immediately on the emergency
-            hotkey."""
+            """Record system audio (what is playing on this computer) or the microphone to a
+            temporary .wav file. The microphone hears the room and system audio hears calls:
+            record only what the user asked for or agreed to. To listen, open the file with your
+            file reader if that reads audio; otherwise you know only the level in the answer.
+            Only what plays during the call is heard, and your other actions wait until it ends:
+            the sound of your own click is over by then. Pauses in system audio are left out.
+            device: part of a device's name; the default device if omitted."""
             with control.acting(rt.overlay_display()):
                 clip = recorder(duration_s, source, device, check=control.check)
+            asked, got = f"{duration_s:.1f}s", f"{clip.duration_s:.1f}s"
+            length = got if got == asked else f"{got} of {asked}"
             ch = "mono" if clip.channels == 1 else f"{clip.channels}ch"
             level = "silent" if clip.silent else f"peak {clip.peak:.0%}"
             return (
-                f'Recorded {clip.duration_s:.1f}s ({source}: "{clip.device}", '
+                f'Recorded {length} ({source}: "{clip.device}", '
                 f"{clip.sample_rate} Hz, {ch}, {level}) -> {clip.path}"
             )
 

@@ -1,9 +1,11 @@
+import os
 from types import SimpleNamespace
 
 import pytest
 
 import cua.main as entry
 from cua.fake import FakeBackend
+from cua.win import audio
 
 
 class MacLikeFake(FakeBackend):
@@ -124,6 +126,24 @@ def test_main_releases_what_a_dead_server_left_held_on_windows(monkeypatch, star
     assert WinLikeFake.recovered == [tmp_path]
 
 
+def test_a_starting_server_removes_old_recordings_on_windows(monkeypatch, started, tmp_path):
+    class WinLikeFake(MacLikeFake):
+        platform = "win32"
+
+        def recover_held(self, tempdir):
+            return []
+
+    monkeypatch.setattr(entry, "_make_backend", WinLikeFake)
+    monkeypatch.setattr(entry.tempfile, "gettempdir", lambda: str(tmp_path))
+    old, new = (tmp_path / "cua-audio" / name for name in ("cua-mic-1.wav", "cua-mic-2.wav"))
+    old.parent.mkdir()
+    for path in (old, new):
+        path.write_bytes(b"RIFF")
+    os.utime(old, (0, 0))
+    started(controls=False)
+    assert not old.exists() and new.exists()
+
+
 def test_a_failing_recovery_does_not_stop_the_server(monkeypatch, started):
     class WinLikeFake(MacLikeFake):
         platform = "win32"
@@ -131,7 +151,11 @@ def test_a_failing_recovery_does_not_stop_the_server(monkeypatch, started):
         def recover_held(self, tempdir):
             raise OSError("denied")
 
+    def denied(directory):
+        raise PermissionError("denied")
+
     monkeypatch.setattr(entry, "_make_backend", WinLikeFake)
+    monkeypatch.setattr(audio, "prune_old", denied)
     assert started(controls=False) == ["stdio"]
 
 

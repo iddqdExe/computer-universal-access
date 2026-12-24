@@ -948,6 +948,40 @@ async def test_record_audio_is_refused_while_another_session_controls(fake, tmp_
     assert not [call for call in fake.calls if call[0] == "record_audio"]
 
 
+async def test_the_stop_hotkey_ends_a_recording(fake, tmp_path):
+    def slow(duration_s, source, device, *, check):
+        rt.control.stop("hotkey")  # the user presses it while this records
+        check()
+        raise AssertionError("still recording")
+
+    fake.record_audio = slow
+    server, rt = build_server(fake, Settings("ctrl+alt+esc", 30.0, 0, tmp_path))
+    async with Client(server) as c:
+        r = await c.call_tool("record_audio", {"source": "mic", "duration_s": 60})
+    assert r.is_error and "Stopped by the user" in text(r)
+
+
+async def test_a_recording_shorter_than_asked_says_so(fake, tmp_path):
+    record = fake.record_audio
+    fake.record_audio = lambda *a, **k: dataclasses.replace(record(*a, **k), duration_s=0.9)
+    server, _ = build_server(fake, Settings("ctrl+alt+esc", 30.0, 0, tmp_path))
+    async with Client(server) as c:
+        r = await c.call_tool("record_audio", {"duration_s": 4.0})
+    assert text(r).startswith("Recorded 0.9s of 4.0s (system")
+
+
+async def test_an_error_of_the_system_reaches_the_agent_and_the_log(fake, tmp_path):
+    def broken(*args, **kwargs):
+        raise OSError(-9999, "Unanticipated host error")
+
+    fake.record_audio = broken
+    server, _ = build_server(fake, Settings("ctrl+alt+esc", 30.0, 0, tmp_path))
+    async with Client(server) as c:
+        r = await c.call_tool("record_audio", {})
+    assert r.is_error and "Unanticipated host error" in text(r)
+    assert "-> ERROR: " in (tmp_path / "actions.log").read_text(encoding="utf-8")
+
+
 async def test_a_backend_that_cannot_record_offers_no_record_audio(fake, tmp_path):
     fake.record_audio = None  # the macOS backend has none
     server, _ = build_server(fake, Settings("ctrl+alt+esc", 30.0, 0, tmp_path))

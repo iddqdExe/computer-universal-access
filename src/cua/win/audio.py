@@ -18,7 +18,7 @@ from ..core.backend import AudioClip, AudioSource, BackendError
 MIN_DURATION_S = 0.5
 MAX_DURATION_S = 60.0
 MAX_FILE_AGE_S = 3600.0
-CHUNK_S = 0.1
+CHUNK_S = 0.02  # a sound that does not fill one buffer is lost
 POLL_S = 0.05
 DEADLINE_GRACE_S = 0.35
 SILENCE_PEAK = 0.002
@@ -43,11 +43,11 @@ def peak_level(pcm16: bytes) -> float:
 
 
 def prune_old(directory: Path, max_age_s: float = MAX_FILE_AGE_S) -> None:
-    """Remove temporary .wav recordings older than max_age_s."""
+    """Remove temporary recordings older than max_age_s, unfinished ones too."""
     if not directory.is_dir():
         return
     cutoff = time.time() - max_age_s
-    for path in directory.glob("*.wav"):
+    for path in directory.glob("*.wav*"):
         try:
             if path.stat().st_mtime < cutoff:
                 path.unlink(missing_ok=True)
@@ -64,6 +64,7 @@ def _default_pa_factory() -> Any:
 
 
 def _pick_device(pa: Any, source: AudioSource, device: str | None) -> dict[str, Any]:
+    device = (device or "").strip() or None  # a blank name is part of every name
     if source == "system":
         if device is None:
             try:
@@ -178,6 +179,8 @@ def record_audio(
             done.set()
             try:
                 stream.stop_stream()
+            except OSError:
+                pass  # the device is gone, say an unplugged microphone: keep what it sent
             finally:
                 stream.close()
 
@@ -191,12 +194,16 @@ def record_audio(
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     out_path = target_dir / f"cua-{source}-{stamp}.wav"
     tmp_path = out_path.with_suffix(".wav.tmp")
-    with wave.open(str(tmp_path), "wb") as wf:
-        wf.setnchannels(channels)
-        wf.setsampwidth(2)
-        wf.setframerate(rate)
-        wf.writeframes(pcm)
-    os.replace(tmp_path, out_path)
+    try:
+        with wave.open(str(tmp_path), "wb") as wf:
+            wf.setnchannels(channels)
+            wf.setsampwidth(2)
+            wf.setframerate(rate)
+            wf.writeframes(pcm)
+        os.replace(tmp_path, out_path)
+    except OSError:
+        tmp_path.unlink(missing_ok=True)
+        raise
     actual_s = len(pcm) / (2 * channels * rate) if pcm else 0.0
     return AudioClip(
         path=out_path,

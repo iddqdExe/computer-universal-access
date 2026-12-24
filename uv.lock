@@ -183,7 +183,7 @@ requires-dist = [
     { name = "comtypes", marker = "sys_platform == 'win32'", specifier = ">=1.4" },
     { name = "mcp", specifier = ">=2.3,<3" },
     { name = "pillow", specifier = ">=13" },
-    { name = "pyaudiowpatch", marker = "platform_machine != 'ARM64' and sys_platform == 'win32'", specifier = ">=0.2.12" },
+    { name = "pyaudiowpatch", marker = "platform_machine != 'ARM64' and sys_platform == 'win32'", specifier = ">=0.2.12.6" },
     { name = "pydantic", specifier = ">=2.12,<3" },
     { name = "pyobjc-framework-applicationservices", marker = "sys_platform == 'darwin'", specifier = ">=13.1" },
     { name = "pyobjc-framework-cocoa", marker = "sys_platform == 'darwin'", specifier = ">=13.1" },
