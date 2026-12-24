@@ -36,5 +36,6 @@ def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
         settle_ms=int(env.get("CUA_SETTLE_MS", "250")),
         log_dir=Path(log_dir) if log_dir else _default_log_dir(env),
         awake_min=float(env.get("CUA_AWAKE_MIN", "10")),
-        session_id=env.get("CUA_SESSION_ID") or env.get("CLAUDE_CODE_SESSION_ID") or None,
+        # Claude Code's own first: what another agent opened inherits CUA_SESSION_ID
+        session_id=env.get("CLAUDE_CODE_SESSION_ID") or env.get("CUA_SESSION_ID") or None,
     )

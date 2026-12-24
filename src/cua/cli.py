@@ -48,6 +48,7 @@ def hand_back_main(stdin: TextIO | None = None, *, antigravity: bool = False) ->
         applies,
         default_dir,
         is_antigravity_event,
+        note_waiting,
         run_hook,
         turn_started,
     )
@@ -62,6 +63,7 @@ def hand_back_main(stdin: TextIO | None = None, *, antigravity: bool = False) ->
             is_agy = True
         sid = antigravity_session() if is_agy else None
         directory = default_dir()
+        note_waiting(event, directory)
         if not turn_started(event, directory, session_id=sid) and applies(
             event, directory, session_id=sid
         ):

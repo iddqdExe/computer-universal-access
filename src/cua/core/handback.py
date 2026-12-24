@@ -9,6 +9,7 @@ was in front before.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -161,6 +162,42 @@ def applies(event: Any, directory: Path, *, session_id: str | None = None) -> bo
     return (directory / f"{sid}.json").exists()
 
 
+def _wait_note(event: dict[str, Any], directory: Path) -> tuple[Path, str] | None:
+    """The file that says a chat waits for its background work, and what it holds: the prompt
+    that work is for (a hash: the prompt may be private)."""
+    chat, prompt = event.get("conversationId"), event.get("lastUserInput")
+    if not valid_session(chat) or not isinstance(prompt, str) or not prompt:
+        return None
+    digest = hashlib.sha256(prompt.encode("utf-8", "replace")).hexdigest()
+    return directory / f"{chat}.wait", digest
+
+
+def note_waiting(event: Any, directory: Path) -> None:
+    """For a Stop of an Antigravity chat whose subagents or commands still run: once they end,
+    the chat goes on with PreInvocation 0, like after a new prompt but with the same one."""
+    if not is_antigravity_event(event) or _from_subagent(event):
+        return
+    if event["hookEventName"] != "Stop" or event.get("fullyIdle") is not False:
+        return
+    note = _wait_note(event, directory)
+    if note is not None:
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        note[0].write_text(note[1], encoding="utf-8")
+
+
+def _woken(event: dict[str, Any], directory: Path) -> bool:
+    """Whether the end of background work, not the user, made the chat go on."""
+    note = _wait_note(event, directory)
+    if note is None:
+        return False
+    try:
+        return note[0].read_text(encoding="utf-8") == note[1]
+    except OSError:
+        return False
+    finally:
+        note[0].unlink(missing_ok=True)
+
+
 def turn_started(event: Any, directory: Path, *, session_id: str | None = None) -> bool:
     """For the user's new prompt: remove the session's marker (no backend needed)."""
     sid, name, is_agy = _event_target(event, session_id)
@@ -169,6 +206,8 @@ def turn_started(event: Any, directory: Path, *, session_id: str | None = None) 
     if is_agy:
         inv = event.get("invocationNum")
         if name != "PreInvocation" or isinstance(inv, bool) or inv not in (0, None):
+            return False
+        if _woken(event, directory):
             return False
     elif name != NEW_PROMPT:
         return False

@@ -65,9 +65,11 @@ def test_log_tells_a_failed_recording_from_a_good_one(tmp_path):
     assert failed.endswith("-> ERROR: Could not open it")
 
 
-def test_session_id_prefers_cua_session_id_and_falls_back_to_claude_code():
+def test_cua_session_id_names_the_session_of_other_clients_than_claude_code():
+    assert load_settings({"CUA_SESSION_ID": "antigravity"}).session_id == "antigravity"
+    # Claude Code in a terminal that Antigravity's agent opened inherits the variable
     assert load_settings({"CUA_SESSION_ID": "antigravity",
-                          "CLAUDE_CODE_SESSION_ID": "abc-1"}).session_id == "antigravity"
+                          "CLAUDE_CODE_SESSION_ID": "abc-1"}).session_id == "abc-1"
     assert load_settings({"CLAUDE_CODE_SESSION_ID": "abc-1"}).session_id == "abc-1"
     assert load_settings({"CUA_SESSION_ID": ""}).session_id is None
     assert load_settings({}).session_id is None

@@ -155,3 +155,26 @@ def test_a_cyrillic_prompt_is_read_whatever_the_code_page_of_stdin(tmp_path, mon
     cli.hand_back_main(io.TextIOWrapper(payload, encoding="cp1251"), antigravity=True)
     assert json.loads(capsys.readouterr().out) == {"decision": "stop"}
     assert fake.front == 1000
+
+
+def test_antigravity_comes_forward_after_a_turn_left_to_a_subagent(tmp_path, monkeypatch, capsys):
+    directory = tmp_path / "hb"
+    fake = FakeBackend()
+    monkeypatch.setattr(handback, "default_dir", lambda: directory)
+    monkeypatch.setattr(cli, "make_backend", lambda: fake)
+    monkeypatch.delenv("CUA_SESSION_ID", raising=False)
+
+    def hook(name, chat="chat", **fields):
+        cli.hand_back_main(io.StringIO(json.dumps({
+            "hookEventName": name, "conversationId": chat, "rootConversationId": "chat",
+            "lastUserInput": "Проверь окно", **fields})), antigravity=True)
+
+    hook("PreInvocation", invocationNum=0)
+    hook("Stop", fullyIdle=False)  # the agent waits for its subagent
+    handback.HandBack(fake, "antigravity", directory).mark_acted()  # which works in an app
+    fake.front = 77
+    hook("Stop", chat="sub", fullyIdle=True)
+    assert fake.front == 77  # the agent goes on
+    hook("PreInvocation", invocationNum=0)
+    hook("Stop", fullyIdle=True)
+    assert fake.front == 1000

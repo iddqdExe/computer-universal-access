@@ -11,6 +11,7 @@ from cua.core.handback import (
     antigravity_session,
     applies,
     is_antigravity_event,
+    note_waiting,
     run_hook,
     turn_started,
 )
@@ -215,6 +216,36 @@ def test_antigravity_pre_invocation_omitted_zero_clears_marker_and_bool_false_is
     proto3_omitted = {"hookEventName": "PreInvocation"}
     assert turn_started(proto3_omitted, tmp_path, session_id="antigravity")
     assert not (tmp_path / "antigravity.json").exists()
+
+
+def agy(name, **fields):
+    return {"hookEventName": name, "conversationId": "chat", "rootConversationId": "chat",
+            "lastUserInput": "check the window", **fields}
+
+
+def test_work_left_in_the_background_wakes_a_chat_within_the_same_turn(tmp_path):
+    write(tmp_path, "antigravity", host_pid=1000, restore_pid=77)
+    note_waiting(agy("Stop", fullyIdle=False), tmp_path)
+    assert not any(b"check" in p.read_bytes() for p in tmp_path.iterdir())  # no prompt on disk
+    woken = agy("PreInvocation", invocationNum=0)
+    assert not turn_started(woken, tmp_path, session_id="antigravity")
+    assert read(tmp_path, "antigravity")["restore_pid"] == 77
+    # the work ended: the same words again are the user's
+    assert turn_started(woken, tmp_path, session_id="antigravity")
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize(("stop", "prompt"), [
+    ({"fullyIdle": True}, {}),
+    ({}, {}),  # an older version does not say
+    ({"fullyIdle": False}, {"lastUserInput": "now the other one"}),  # typed while it goes on
+    ({"fullyIdle": False, "lastUserInput": None}, {"lastUserInput": None}),
+])
+def test_a_new_prompt_ends_the_mark_whatever_the_last_turn_left(tmp_path, stop, prompt):
+    write(tmp_path, "antigravity", host_pid=1000)
+    note_waiting(agy("Stop", **stop), tmp_path)
+    assert turn_started(agy("PreInvocation", **prompt), tmp_path, session_id="antigravity")
+    assert list(tmp_path.iterdir()) == []
 
 
 @pytest.mark.parametrize("event", [
