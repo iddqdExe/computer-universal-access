@@ -198,3 +198,33 @@ def test_record_audio_times_out_cleanly_on_idle_or_asio_device(tmp_path: Path):
     assert time.monotonic() - started < 2.0
     assert pa.stream is not None and pa.stream.closed and pa.terminated
     assert list(tmp_path.glob("*.wav")) == []
+
+
+SURROUND = {
+    "index": 0,
+    "name": "Speakers (7.1) [Loopback]",
+    "maxInputChannels": 8,
+    "defaultSampleRate": 16000.0,
+    "isLoopbackDevice": True,
+}
+
+
+def test_record_audio_opens_a_surround_output_with_all_its_channels(tmp_path: Path):
+    chunk = _tone_pcm(1600 * 8)  # 1600 frames of 8 channels = 0.1 s at 16 kHz
+    pa = FakePyAudio([SURROUND], [], [chunk] * 5)
+    clip = audio.record_audio(0.5, source="system", out_dir=tmp_path, pa_factory=lambda: pa)
+    assert pa.opened[0]["channels"] == clip.channels == 8  # loopback takes no other number
+    with wave.open(str(clip.path), "rb") as wf:
+        assert (wf.getnchannels(), wf.getnframes()) == (8, 8000)
+
+
+def test_record_audio_reports_a_device_that_cannot_be_opened(tmp_path: Path):
+    pa = FakePyAudio([SURROUND], [], [])
+
+    def refuse(**kwargs):
+        raise OSError(-9998, "Invalid number of channels")
+
+    pa.open = refuse
+    with pytest.raises(BackendError, match=r"Speakers \(7\.1\).*Invalid number of channels"):
+        audio.record_audio(0.5, source="system", out_dir=tmp_path, pa_factory=lambda: pa)
+    assert pa.terminated

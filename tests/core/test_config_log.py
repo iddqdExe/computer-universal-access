@@ -55,6 +55,16 @@ def test_log_masks_window_titles_in_window_screenshot_captions(tmp_path):
     assert "<window screenshot: image 617x463>" in body
 
 
+def test_log_tells_a_failed_recording_from_a_good_one(tmp_path):
+    log = ActionLog(tmp_path)
+    log.record("record_audio", {"duration_s": 2.0, "source": "mic"},
+               'Recorded 2.0s (mic: "Headset", 48000 Hz, mono, silent) -> C:/Temp/a.wav')
+    log.record("record_audio", {"duration_s": 2.0, "source": "mic"}, "ERROR: Could not open it")
+    good, failed = (Path(tmp_path) / "actions.log").read_text(encoding="utf-8").splitlines()
+    assert good.endswith("-> <audio: 2.0s mic>")
+    assert failed.endswith("-> ERROR: Could not open it")
+
+
 def test_session_id_prefers_cua_session_id_and_falls_back_to_claude_code():
     assert load_settings({"CUA_SESSION_ID": "antigravity",
                           "CLAUDE_CODE_SESSION_ID": "abc-1"}).session_id == "antigravity"

@@ -671,26 +671,27 @@ def build_server(
         """Read the clipboard text."""
         return backend.clipboard_get()
 
-    @tool(action=False)
-    def record_audio(
-        duration_s: Annotated[float, Field(ge=0.5, le=60.0)] = 5.0,
-        source: Literal["system", "mic"] = "system",
-        device: str | None = None,
-    ) -> str:
-        """Record system audio (what is playing on this computer, via WASAPI loopback on
-        Windows) or the microphone to a temporary .wav file, then inspect it with your file
-        reader to hear speech, music, or app sounds. Stops immediately on the emergency hotkey."""
-        control.check()
-        recorder = getattr(backend, "record_audio", None)
-        if recorder is None:
-            raise Unsupported("Audio recording is not available on this OS.")
-        clip = recorder(duration_s, source, device, check=control.check)
-        ch = "mono" if clip.channels == 1 else f"{clip.channels}ch"
-        level = "silent" if clip.silent else f"peak {clip.peak:.0%}"
-        return (
-            f'Recorded {clip.duration_s:.1f}s ({source}: "{clip.device}", '
-            f"{clip.sample_rate} Hz, {ch}, {level}) -> {clip.path}"
-        )
+    recorder = getattr(backend, "record_audio", None)
+    if recorder is not None:  # the macOS backend cannot record
+
+        @tool(action=True)  # on Windows the tray icon and the stop hotkey come with control
+        def record_audio(
+            duration_s: Annotated[float, Field(ge=0.5, le=60.0)] = 5.0,
+            source: Literal["system", "mic"] = "system",
+            device: str | None = None,
+        ) -> str:
+            """Record system audio (what is playing on this computer, via WASAPI loopback on
+            Windows) or the microphone to a temporary .wav file, then inspect it with your file
+            reader to hear speech, music, or app sounds. Stops immediately on the emergency
+            hotkey."""
+            with control.acting(rt.overlay_display()):
+                clip = recorder(duration_s, source, device, check=control.check)
+            ch = "mono" if clip.channels == 1 else f"{clip.channels}ch"
+            level = "silent" if clip.silent else f"peak {clip.peak:.0%}"
+            return (
+                f'Recorded {clip.duration_s:.1f}s ({source}: "{clip.device}", '
+                f"{clip.sample_rate} Hz, {ch}, {level}) -> {clip.path}"
+            )
 
     @tool(action=False)
     def ui_tree(

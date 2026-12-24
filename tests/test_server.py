@@ -927,6 +927,35 @@ async def test_record_audio_returns_clip_summary_and_respects_stop(server, runti
         assert stopped.is_error and "Stopped by the user" in text(stopped)
 
 
+async def test_record_audio_takes_control_and_shows_it(fake, tmp_path):
+    # on Windows the tray icon and the stop hotkey come with control
+    asked, states = [], []
+    record = fake.record_audio
+    fake.record_audio = lambda *a, **k: states.append(rt.control.state) or record(*a, **k)
+    server, rt = build_server(fake, Settings("ctrl+alt+esc", 30.0, 0, tmp_path),
+                              take_control=lambda: asked.append("take") or True)
+    async with Client(server) as c:
+        assert not (await c.call_tool("record_audio", {"source": "mic"})).is_error
+    assert asked == ["take"] and states == ["active"]
+
+
+async def test_record_audio_is_refused_while_another_session_controls(fake, tmp_path):
+    server, _ = build_server(fake, Settings("ctrl+alt+esc", 30.0, 0, tmp_path),
+                             take_control=lambda: False)
+    async with Client(server) as c:
+        r = await c.call_tool("record_audio", {"source": "mic"})
+    assert r.is_error and "Another agent session" in text(r)
+    assert not [call for call in fake.calls if call[0] == "record_audio"]
+
+
+async def test_a_backend_that_cannot_record_offers_no_record_audio(fake, tmp_path):
+    fake.record_audio = None  # the macOS backend has none
+    server, _ = build_server(fake, Settings("ctrl+alt+esc", 30.0, 0, tmp_path))
+    async with Client(server) as c:
+        names = {t.name for t in (await c.list_tools()).tools}
+    assert names == EXPECTED_TOOL_NAMES - {"record_audio"}
+
+
 # --- final review fixes ---------------------------------------------------------------
 
 

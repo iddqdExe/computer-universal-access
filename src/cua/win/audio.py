@@ -120,7 +120,7 @@ def record_audio(
     with factory() as pa:
         dev = _pick_device(pa, source, device)
         rate = max(8000, int(round(float(dev.get("defaultSampleRate") or 48000))))
-        channels = max(1, min(2, int(dev.get("maxInputChannels") or 2)))
+        channels = max(1, int(dev.get("maxInputChannels") or 2))  # loopback takes no fewer
         chunk_frames = max(256, int(round(rate * CHUNK_S)))
         total_frames = max(chunk_frames, int(round(rate * duration_s)))
         frame_bytes = 2 * channels
@@ -152,15 +152,18 @@ def record_audio(
                     return None, _PA_COMPLETE
             return None, _PA_CONTINUE
 
-        stream = pa.open(
-            format=_PA_INT16,
-            channels=channels,
-            rate=rate,
-            input=True,
-            input_device_index=int(dev["index"]),
-            frames_per_buffer=chunk_frames,
-            stream_callback=on_frame,
-        )
+        try:
+            stream = pa.open(
+                format=_PA_INT16,
+                channels=channels,
+                rate=rate,
+                input=True,
+                input_device_index=int(dev["index"]),
+                frames_per_buffer=chunk_frames,
+                stream_callback=on_frame,
+            )
+        except OSError as exc:
+            raise BackendError(f'Could not open "{dev_name}": {exc}') from None
         try:
             stream.start_stream()
             deadline = time.monotonic() + duration_s + DEADLINE_GRACE_S

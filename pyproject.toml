@@ -14,7 +14,7 @@ dependencies = [
     "pyobjc-framework-ApplicationServices>=13.1; sys_platform == 'darwin'",
     "pyobjc-framework-Cocoa>=13.1; sys_platform == 'darwin'",
     "comtypes>=1.4; sys_platform == 'win32'",
-    "PyAudioWPatch>=0.2.12; sys_platform == 'win32'",
+    "PyAudioWPatch>=0.2.12; sys_platform == 'win32' and platform_machine != 'ARM64'",
     "pydantic>=2.12,<3",
 ]
 
